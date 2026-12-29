@@ -6073,32 +6073,8 @@ static s32 FindInfoIndex(s32 type, s32 level, char* name)
     return -1;
 }
 
-Item* PlaceItem(s32 type, s32 level, char* name, void* matrix)
-{
-    u8 unused[8];
-    iteminfo* d;
-    s32 i;
-    Item* item;
-
-    i = FindInfoIndex(type, level, name);
-    if (i < 0) {
-        ErrorPrintf(sUnableToAddItemFmt, name);
-        return NULL;
-    }
-
-    d = &gWorldInfo.iteminfo[i];
-    item = NewItemPtr();
-    if (matrix != NULL) {
-        SetItem(item, 0, d, matrix);
-        AddItemSub(item);
-    } else {
-        SetItem(item, 0, d, gIdentityMatrix);
-    }
-    return item;
-}
-
-/* allocate an item and initialise it from a1; a2 supplies the transform. */
-Item* AddItem(void* a1, void* a2)
+/* Shared body of PlaceItem and AddItem; the name is a reconstruction. */
+static inline Item* AddItemInline(void* a1, void* a2)
 {
     Item* item = NewItemPtr();
 
@@ -6109,6 +6085,27 @@ Item* AddItem(void* a1, void* a2)
         SetItem(item, 0, a1, gIdentityMatrix);
     }
     return item;
+}
+
+Item* PlaceItem(s32 type, s32 level, char* name, void* matrix)
+{
+    s32 i;
+    Item* item;
+
+    i = FindInfoIndex(type, level, name);
+    if (i < 0) {
+        ErrorPrintf(sUnableToAddItemFmt, name);
+        return NULL;
+    }
+
+    item = AddItemInline(&gWorldInfo.iteminfo[i], matrix);
+    return item;
+}
+
+/* allocate an item and initialise it from a1; a2 supplies the transform. */
+Item* AddItem(void* a1, void* a2)
+{
+    return AddItemInline(a1, a2);
 }
 
 /* boss-specific fixup: re-hide a level prop for a couple of boss ids. */
