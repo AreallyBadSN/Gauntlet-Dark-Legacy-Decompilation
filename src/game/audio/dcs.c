@@ -93,27 +93,6 @@ typedef struct DcsChannelInfo {
     DcsSampleData* sampleData;
 } DcsChannelInfo;
 
-#define DCS_STRING_POOL                                                       \
-    "DCSERROR: \0\0"                                                        \
-    "Duck nonzero (%d) -- resetting\n\0"                                    \
-    "DCSFATAL: \0\0"                                                        \
-    "OVERWRITE existing SAMPLE (%d)\n\0"                                   \
-    "%d samples read OK -- %d PUNTED\n\0\0\0\0"                           \
-    "BANK End of file in CALL list\n\0\0"                                  \
-    "BANK max call index exceeded\n\0\0\0"                                \
-    "BANK max call instructions exceeded\n\0\0\0\0"                       \
-    "BANK nCall exceeds size\n\0\0\0\0"                                  \
-    "BANK call list size mismatches header\n\0\0"                           \
-    "BANK max sample index exceeded\n\0"                                   \
-    "No BANK header found\n\0\0\0"                                        \
-    "BankReadHeader NOT A BANK!\n\0"                                       \
-    "BankReadHeader TOO MANY CALLS: 0x%04x > 0x4FF\0\0\0"                 \
-    "Incomplete BANK header found\n\0\0\0"                                \
-    "BankReadHeader BAD SIZE for call list\0\0\0"                         \
-    "Unknown BANK version\0\0\0\0"                                       \
-    "Bank type %d.%03d,  made with VAGBANK v%d.%03d\n\0"                   \
-    "VagParseHeader NOT A VAG!\n\0"
-
 #define DCS_SWAP32(value)                                                     \
     (((value) << 24) | (((value) << 8) & 0x00FF0000) |                       \
      ((value) >> 24) | (((value) >> 8) & 0x0000FF00))
@@ -147,7 +126,6 @@ extern u32 lbl_80345228;
 extern u32 lbl_8034522C;
 extern u32 lbl_80345230;
 extern u32 lbl_80129588[];
-extern char lbl_80117080[];
 extern int printf(const char* format, ...);
 extern int strncmp(const char* lhs, const char* rhs, u32 length);
 extern void* memcpy(void* dst, const void* src, u32 length);
@@ -193,8 +171,6 @@ extern s32 pool_garbage_collect(void* pool, s32 (*gapCallback)());
 extern void* memmove(void* dst, const void* src, u32 length);
 s32 VagParseHeader(void* file, u32* header, DcsSampleData* sample);
 extern void listVerifyHook(void);
-extern char lbl_80116F58[];   /* "DCSERROR: " + trailing dcs string pool */
-extern char lbl_80116F64[];   /* "Duck nonzero (%d) -- resetting\n" */
 extern s32 lbl_80345218;      /* free-sample-slot scan cursor */
 extern s32 lbl_803451FC;      /* high-water sample index */
 
@@ -544,8 +520,8 @@ s32 AudioQueUpdate(s32 bank) {
 
     update_chinfo(0xFFF);
     if (lbl_8034520C != 0) {
-        printf(lbl_80116F58);
-        printf(lbl_80116F64, lbl_8034520C);
+        printf("DCSERROR: ");
+        printf("Duck nonzero (%d) -- resetting\n", lbl_8034520C);
         lbl_8034520C = 0;
     }
     if (bank - 1 < 0 || bank - 1 >= 16) {
@@ -725,10 +701,22 @@ s32 dcsBankUnload(void* bank) {
     return 0;
 }
 
+/* Index of the next unused sample slot, or -1. The name is made up. */
+static inline s32 dcsFindFreeSample(void) {
+    if (lbl_80345218 >= 2048) {
+        return -1;
+    }
+    while (dcsBankData.samples[lbl_80345218].sampleRate != 0) {
+        if (++lbl_80345218 >= 2048) {
+            return -1;
+        }
+    }
+    return lbl_80345218;
+}
+
 /* 0x800D2A68  read VAG sample table, upload to ARAM (readVags) */
 s32 dcsReadVags(void* file, u32* header) {
     DcsData* data = &dcsBankData;
-    char* strs = lbl_80116F58;
     s32 slot;
     DcsSampleData* smp;
     s32 error;
@@ -737,7 +725,6 @@ s32 dcsReadVags(void* file, u32* header) {
     MemListNode* node;
     u32 aligned;
     s32 length;
-    u32 room;
     u32 buf[12];
     u8 unused[4];
 
@@ -750,16 +737,7 @@ s32 dcsReadVags(void* file, u32* header) {
             break;
         }
 
-        if (lbl_80345218 >= 2048) {
-            slot = -1;
-        } else {
-            while (dcsBankData.samples[slot = lbl_80345218].sampleRate != 0) {
-                if ((lbl_80345218 = *(volatile s32*)&lbl_80345218 + 1) >= 2048) {
-                    slot = -1;
-                    break;
-                }
-            }
-        }
+        slot = dcsFindFreeSample();
         if (slot < 0) {
             error = 1;
             break;
@@ -767,8 +745,8 @@ s32 dcsReadVags(void* file, u32* header) {
 
         smp = &dcsBankData.samples[slot];
         if (smp->memSPU.address != 0 || smp->memEE.address != 0) {
-            printf(strs + 44);
-            printf(strs + 56, slot);
+            printf("DCSFATAL: ");
+            printf("OVERWRITE existing SAMPLE (%d)\n", slot);
             listVerifyHook();
         }
 
@@ -776,10 +754,7 @@ s32 dcsReadVags(void* file, u32* header) {
             goto parse_error;
         }
         length = smp->length;
-        room = BytesFree();
-        aligned = length + 63;
-        aligned &= ~63;
-        if ((s32)room < (s32)aligned) {
+        if ((s32)BytesFree() < (s32)(aligned = (length + 63) & ~63)) {
             goto room_error;
         }
         smp->memEE.address = (u32)AllocHiMem(aligned);
@@ -831,15 +806,14 @@ read_done:
     }
 
     if (remaining > 0) {
-        printf(strs);
-        printf(strs + 88, header[4] - remaining, remaining);
+        printf("DCSERROR: ");
+        printf("%d samples read OK -- %d PUNTED\n", header[4] - remaining, remaining);
     }
     return error;
 }
 
 /* 0x800D2CEC  read the bank call list (readCalls) */
 s32 dcsReadCalls(void* file, u32* header) {
-    char* strs = lbl_80116F58;
     s32 count;
     u8* data = (u8*)&dcsBankData;
     s32 result = 1;
@@ -864,8 +838,8 @@ s32 dcsReadCalls(void* file, u32* header) {
                 src = (u32*)dst;
             }
             if ((s32)header[1] != (s32)FileBufGet(file, src, header[1])) {
-                printf(strs);
-                printf(strs + 124);
+                printf("DCSERROR: ");
+                printf("BANK End of file in CALL list\n");
                 result = 1;
                 goto done;
             }
@@ -873,20 +847,20 @@ s32 dcsReadCalls(void* file, u32* header) {
                                                    (s32)header[1] / 4];
             for (; count != 0; count--) {
                 if (lbl_80345200 >= 2048) {
-                    printf(strs);
-                    printf(strs + 156);
+                    printf("DCSERROR: ");
+                    printf("BANK max call index exceeded\n");
                     goto done;
                 }
                 instruction = lbl_80345204;
                 ((u16*)(data + 0x26080))[lbl_80345200] = instruction;
                 if (instruction + 4 > 10240) {
-                    printf(strs);
-                    printf(strs + 188);
+                    printf("DCSERROR: ");
+                    printf("BANK max call instructions exceeded\n");
                     goto done;
                 }
                 if (dst > end) {
-                    printf(strs);
-                    printf(strs + 228);
+                    printf("DCSERROR: ");
+                    printf("BANK nCall exceeds size\n");
                     goto done;
                 }
                 if (swap != 0) {
@@ -906,8 +880,8 @@ s32 dcsReadCalls(void* file, u32* header) {
             break;
         default:
             if ((s32)header[1] != (s32)FileBufGet(file, dst, header[1])) {
-                printf(strs);
-                printf(strs + 124);
+                printf("DCSERROR: ");
+                printf("BANK End of file in CALL list\n");
                 result = 1;
                 goto done;
             }
@@ -921,20 +895,20 @@ s32 dcsReadCalls(void* file, u32* header) {
             }
             for (; count != 0; count--) {
                 if (lbl_80345200 >= 2048) {
-                    printf(strs);
-                    printf(strs + 156);
+                    printf("DCSERROR: ");
+                    printf("BANK max call index exceeded\n");
                     goto done;
                 }
                 ((u16*)(data + 0x26080))[lbl_80345200] = lbl_80345204;
                 for (;;) {
                     if (lbl_80345204 + 3 >= 10240) {
-                        printf(strs);
-                        printf(strs + 188);
+                        printf("DCSERROR: ");
+                        printf("BANK max call instructions exceeded\n");
                         goto done;
                     }
                     if (dst > end) {
-                        printf(strs);
-                        printf(strs + 228);
+                        printf("DCSERROR: ");
+                        printf("BANK nCall exceeds size\n");
                         goto done;
                     }
                     lbl_80345204 = lbl_80345204 + 1;
@@ -949,8 +923,8 @@ s32 dcsReadCalls(void* file, u32* header) {
             break;
         }
         if (dst != end) {
-            printf(strs);
-            printf(strs + 256);
+            printf("DCSERROR: ");
+            printf("BANK call list size mismatches header\n");
         }
     }
 done:
@@ -966,8 +940,8 @@ s32 dcsBankCheckSamples(int param_9, int param_10) {
         puVar4 = &lbl_802F0F60[iVar5];
         if ((int)(*puVar4 & 0xfff) >= param_9) {
             if ((int)((*puVar4 & 0xfff) + param_10) > 0xfff) {
-                printf(DCS_STRING_POOL);
-                printf(lbl_80117080);
+                printf("DCSERROR: ");
+                printf("BANK max sample index exceeded\n");
                 param_10 = 0;
             }
             if (param_10 == 0) {
@@ -1429,8 +1403,8 @@ s32 BankReadHeader(void* file, u32* header) {
     result = 0;
     byteSwapped = 0;
     if (FileBufGet(file, header, 16) != 16) {
-        printf(DCS_STRING_POOL);
-        printf(DCS_STRING_POOL + 0x148);
+        printf("DCSERROR: ");
+        printf("No BANK header found\n");
         result = -1;
     } else {
         word = header[0];
@@ -1443,8 +1417,8 @@ s32 BankReadHeader(void* file, u32* header) {
         } else if (strncmp(signature, "KNBV", 4) == 0) {
             byteSwapped = 0;
         } else {
-            printf(DCS_STRING_POOL);
-            printf(DCS_STRING_POOL + 0x160);
+            printf("DCSERROR: ");
+            printf("BankReadHeader NOT A BANK!\n");
             result = -2;
         }
     }
@@ -1456,15 +1430,15 @@ s32 BankReadHeader(void* file, u32* header) {
             header[3] = DCS_SWAP32(header[3]);
         }
         if ((s32)header[3] > 0x4FF) {
-            printf(DCS_STRING_POOL);
-            printf(DCS_STRING_POOL + 0x17C, header[3]);
+            printf("DCSERROR: ");
+            printf("BankReadHeader TOO MANY CALLS: 0x%04x > 0x4FF", header[3]);
             result = -5;
         } else {
             switch (header[2] & 0xFFFF) {
             case 0x106:
                 if ((s32)FileBufGet(file, header + 4, 4) != 4) {
-                    printf(DCS_STRING_POOL);
-                    printf(DCS_STRING_POOL + 0x1AC);
+                    printf("DCSERROR: ");
+                    printf("Incomplete BANK header found\n");
                     result = -3;
                 } else if (byteSwapped != 0) {
                     header[4] = DCS_SWAP32(header[4]);
@@ -1472,15 +1446,15 @@ s32 BankReadHeader(void* file, u32* header) {
                 break;
             case 0x100:
                 if ((s32)header[1] != (s32)(header[3] * 16)) {
-                    printf(DCS_STRING_POOL);
-                    printf(DCS_STRING_POOL + 0x1CC);
+                    printf("DCSERROR: ");
+                    printf("BankReadHeader BAD SIZE for call list");
                     result = -4;
                 }
                 header[4] = -1;
                 break;
             default:
-                printf(DCS_STRING_POOL);
-                printf(DCS_STRING_POOL + 0x1F4);
+                printf("DCSERROR: ");
+                printf("Unknown BANK version");
                 result = -5;
                 break;
             }
@@ -1507,8 +1481,8 @@ s32 BankParseHeader(u32* header, s32* byteSwapped, u32* version) {
     } else if (strncmp(signature, "KNBV", 4) == 0) {
         *byteSwapped = 0;
     } else {
-        printf(DCS_STRING_POOL);
-        printf(DCS_STRING_POOL + 0x160);
+        printf("DCSERROR: ");
+        printf("BankReadHeader NOT A BANK!\n");
         *byteSwapped = 0;
         result = -1;
         *version = 0;
@@ -1517,7 +1491,7 @@ s32 BankParseHeader(u32* header, s32* byteSwapped, u32* version) {
     if (result >= 0) {
         *version = header[2] & 0xFFFF;
         printf("DCS: ");
-        printf(DCS_STRING_POOL + 0x20C,
+        printf("Bank type %d.%03d,  made with VAGBANK v%d.%03d\n",
                (header[2] >> 8) & 0xFF,
                header[2] & 0xFF, header[2] >> 24,
                (header[2] >> 16) & 0xFF);
