@@ -462,22 +462,34 @@ s32 StringTextWidth(s32 msg, s32 idx, f32 scale)
 }
 
 /* ==== 0x8001F050 StringTextWidthSub ==== */
-static inline s32 TextLinesWidth(u8** buf, s32 nlines, s32 color, f32 lh)
+/* Width of one line in the given font. The name is from the Xbox symbol list. */
+static inline s32 FontStringWidth(s32 font, u8* text, f32 scale)
 {
-    s32 j;
-    s32 w;
+    s32 width;
     s32 prev;
-    u8* ls;
-    s32 max = 0;
 
-    for (j = 0; j < nlines; j++) {
-        ls = buf[j];
-        prev = MBSetFont(color);
-        MBSetFontScaleSpace(lh, 0.0f);
-        w = MBFontStringWidth(ls);
-        if (prev != color) {
-            MBSetFont(prev);
-        }
+    prev = MBSetFont(font);
+    MBSetFontScaleSpace(scale, 0.0f);
+    width = MBFontStringWidth(text);
+    if (prev != font) {
+        MBSetFont(prev);
+    }
+    return width;
+}
+
+/* Splits a text into lines and returns the width of the longest one. */
+static inline s32 TextLinesWidth(u32 color, f32 lh, char* text)
+{
+    s32 w;
+    void* lines[18];
+    s32 j;
+    s32 max;
+    s32 n;
+
+    max = 0;
+    n = FixMLineText((s32*)text, (s32*)gTextWorkBuf, (s32*)lines);
+    for (j = 0; j < n; j++) {
+        w = FontStringWidth(color & 0xff, (u8*)lines[j], lh);
         if (w > max) {
             max = w;
         }
@@ -491,30 +503,23 @@ s32 StringTextWidthSub(f32 scale, StrList* p, s32 msg, s32 idx)
     MsgEnt* e = &p->msgs[msg];
     f32 lh = (f32)(scale * (f32)e->scale);
     u32 color = p->fontDesc[e->font].color;
-    void* buf2[18];
-    void* buf1[18];
-    u8 unused[4];
 
     if (idx >= 0) {
-        s32 nlines;
         if (idx >= e->count) {
             return 0;
         }
-        nlines = FixMLineText((s32*)(p->textData + p->textOff[e->first + idx]),
-                              (s32*)gTextWorkBuf, (s32*)buf2);
-        maxw = TextLinesWidth((u8**)buf2, nlines, color & 0xff, lh);
+        maxw = TextLinesWidth(color, lh, (char*)(p->textData + p->textOff[e->first + idx]));
     } else {
         s32 line;
-        s32 lineMax;
+        s32 w;
+
         for (line = 0;; line++) {
             if (line >= e->count) {
                 break;
             }
-            lineMax = FixMLineText((s32*)(p->textData + p->textOff[e->first + line]),
-                                   (s32*)gTextWorkBuf, (s32*)buf1);
-            lineMax = TextLinesWidth((u8**)buf1, lineMax, color & 0xff, lh);
-            if (lineMax > maxw) {
-                maxw = lineMax;
+            w = TextLinesWidth(color, lh, (char*)(p->textData + p->textOff[e->first + line]));
+            if (w > maxw) {
+                maxw = w;
             }
         }
     }
