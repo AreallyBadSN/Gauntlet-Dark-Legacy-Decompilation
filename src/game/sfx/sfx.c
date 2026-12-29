@@ -647,7 +647,7 @@ s32 StartGenHitFx(f32* mat, s32 ene, s32 death)
         idx = StartFXSub(type, mat + 12, 0, 0x800, lbl_80348068);
         ret = idx;
         if (idx >= 0) {
-            Effect* e = &page->fx[idx];
+            Effect* e = (Effect*)((u8*)page + offsetof(EnemyFxPage, fx)) + idx;
 
             if (mat != NULL) {
                 CopyMat3(mat, e->node);
