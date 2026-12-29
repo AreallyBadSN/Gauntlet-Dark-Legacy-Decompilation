@@ -2105,31 +2105,38 @@ io_done:
 }
 #pragma opt_propagation reset
 
-void init_player_change(s32 idx, s32 arg1)
+/* Same code as other_players_next_level, which stands further down. The original
+ * compiler expanded that function here; with the current settings of this file it
+ * cannot do that for a function that is defined later. */
+static inline s32 OtherPlayersNextLevel(s32 idx)
 {
+    s32 st;
     u8* p;
     int i;
-    u8* pl;
-    s32 v;
-    s32 saved;
-    s32 wflag;
 
     p = (u8*)gPlayers;
-    pl = p + idx * 0x335C;
-    ((Player*)pl)->state = 3;
-
     for (i = 0; i < 4; i++, p += 0x335C) {
         if (i != idx) {
-            s32 st = ((Player*)p)->state;
+            st = ((Player*)p)->state;
             if (st == 1 || (u32)(st - 4) <= 1) {
-                v = ((Player*)p)->exit_dest;
-                goto gotv;
+                return ((Player*)p)->exit_dest;
             }
         }
     }
-    v = *(s32*)((u32)gPlayers + (u32)(idx * 0x335C) + offsetof(Player, exit_dest));
-gotv:
-    ((Player*)pl)->exit_dest = v;
+    p = (u8*)gPlayers;
+    p += idx * 0x335C;
+    return ((Player*)p)->exit_dest;
+}
+
+void init_player_change(s32 idx, s32 arg1)
+{
+    u8* pl;
+    s32 saved;
+    s32 wflag;
+
+    pl = (u8*)&gPlayers[idx];
+    ((Player*)pl)->state = 3;
+    ((Player*)pl)->exit_dest = OtherPlayersNextLevel(idx);
 
     saved = *(s32*)(pl + offsetof(Player, hidden_code));
     change_player(idx, arg1);
@@ -2137,9 +2144,12 @@ gotv:
 
     setup_tex(idx, 2, 0, 0, lbl_801144A0, lbl_801200B0[arg1 & 7]);
 
-    mbBlitProject(*(void**)((u8*)lbl_80284878 + idx * 132 +
-                            2 * sizeof(BlitEntry) + offsetof(BlitEntry, handle)),
-                  -1, 320);
+    {
+        BlitEntry* row = (BlitEntry*)lbl_80284878;
+
+        row += idx * 11;
+        mbBlitProject(row[2].handle, -1, 320);
+    }
 
     wflag = *(u32*)(pl + offsetof(Player, hidden_code)) ? 0 : 1;
     if (((Player*)pl)->exp == 0) {
