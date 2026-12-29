@@ -1062,8 +1062,10 @@ f32 PointLineColl(f32* point, f32* start, f32* end, f32* out)
             out[2] = start[2];
         }
     } else if (t >= len) {
+        dx = point[0] - end[0];
         dy = point[1] - end[1];
-        len = fqdist(point[0] - end[0], point[2] - end[2]);
+        dz = point[2] - end[2];
+        len = fqdist(dx, dz);
         len = fqdist(len, dy);
         if (out != 0) {
             out[0] = end[0];
