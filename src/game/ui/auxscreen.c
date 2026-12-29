@@ -694,7 +694,6 @@ have_target:
 /* ================================================================== */
 void calc_wizard_pos(f32* out)
 {
-    u8* arr = (u8*)gPlayers;
     f32 count = lbl_80345A40;
     s32 i;
 
@@ -703,16 +702,12 @@ void calc_wizard_pos(f32* out)
     out[2] = gBossPos[2];
 
     for (i = 0; i < 4; i++) {
-        s32 st;
-        u8* p = arr + i * sizeof(Player);
-        st = *(s32*)(p + offsetof(Player, state));
-        if (st == 1 || st == 8) {
-            f32* py = (f32*)(p + offsetof(Player, pos[1]));
-            out[0] = out[0] + *(f32*)(p + offsetof(Player, pos[0]));
-            out[1] = out[1] + *(f32*)(p + offsetof(Player, pos[1]));
-            out[2] = out[2] + *(f32*)(p + offsetof(Player, pos[2]));
+        if (gPlayers[i].state == 1 || gPlayers[i].state == 8) {
+            out[0] += gPlayers[i].pos[0];
+            out[1] += gPlayers[i].pos[1];
+            out[2] += gPlayers[i].pos[2];
             if (lbl_80345A28 == count) {
-                out[1] = (f32)(lbl_80345A48 * (f64)*py);
+                out[1] = (f32)(lbl_80345A48 * (f64)gPlayers[i].pos[1]);
             }
             count = (f32)(count + lbl_80345A28);
         }
