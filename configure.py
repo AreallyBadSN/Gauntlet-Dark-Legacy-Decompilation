@@ -488,7 +488,7 @@ config.libs = [
             Object(Matching, "game/ps2/ml_text.c", cflags=cflags_demo),
             Object(NonMatching, "game/ps2/ml_timer.c", cflags=cflags_demo),
             Object(Matching, "game/pb/pb_winglobals.c", cflags=cflags_demo),
-            Object(NonMatching, "game/pb/pb_error.c", cflags=cflags_demo),
+            Object(Matching, "game/pb/pb_error.c", cflags=cflags_demo),
             # Data-only diagnostic glyph TU (RFONT.OBJ), not PB_ERROR storage.
             Object(Matching, "game/sys/rfont.c", cflags=cflags_demo),
             # Independent data-only build-version string (VERSION.OBJ).
