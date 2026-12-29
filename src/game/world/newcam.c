@@ -1326,7 +1326,13 @@ f32 GetPlayerAvgPos(f32* avg, f32* outMin, f32* outMax, s32 mode) {
     for (i = 0; i < 4; i++) {
         NcPlayer* pl = &gPlayers[i];
         if (pl->state == 1) {
-            f32* src = (pl->ncflags & 0x20) ? pl->altpos : pl->campos;
+            f32* src;
+
+            if (pl->ncflags & 0x20) {
+                src = pl->altpos;
+            } else {
+                src = pl->campos;
+            }
             if (mode == 0) {
                 avg[0] = src[0] + avg[0];
                 avg[1] = src[1] + avg[1];
