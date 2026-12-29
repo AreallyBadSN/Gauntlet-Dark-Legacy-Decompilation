@@ -353,7 +353,7 @@ typedef struct EffectInfoEntry {
 } EffectInfoEntry;                 /* size 12 */
 extern EffectInfoEntry EffectInfo[];
 
-extern char  lbl_80257680[];       /* per-level enemy type table; also the
+char         lbl_80257680[0x40];   /* per-level enemy type table; also the
                                     * path scratch buffer further down */
 typedef struct WorldMemTable {
     u8  _0[140];
@@ -2549,17 +2549,15 @@ void LoadWorldData(void)
     int size;
     s32* ids;
     u8* table;
-    char* path;
 
     table = (u8*)sWorldLevelTable;
-    path = lbl_80257680;
 
     for (i = 0; i < 14; i++) {
         entry = table + i * 44;
         ids = (s32*)(entry += 232);
-        sprintf(path, "%s.wad", (u8*)ids + 4);
-        if (FileExists("wdata", path)) {
-            size = FileSize("wdata", path);
+        sprintf(lbl_80257680, "%s.wad", (u8*)ids + 4);
+        if (FileExists("wdata", lbl_80257680)) {
+            size = FileSize("wdata", lbl_80257680);
             ids[4] = 1;
             if (sFirstWorldId < 0) {
                 sFirstWorldId = ids[0] << 8;
@@ -2568,9 +2566,9 @@ void LoadWorldData(void)
             if (*(void**)(entry += 848) == 0) {
                 *(void**)entry = AllocMem(size);
             }
-            MLMReadFile("wdata", path, size, *(void**)entry);
+            MLMReadFile("wdata", lbl_80257680, size, *(void**)entry);
         } else {
-            ErrorPrintf(lbl_80112A9C, path);
+            ErrorPrintf(lbl_80112A9C, lbl_80257680);
             entry = table + i * 4;
             *(void**)(entry += 848) = 0;
         }
