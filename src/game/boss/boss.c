@@ -552,14 +552,14 @@ void HealthMeterUpdate(f32 v, int meter) {
 int HealthMeterStart(f32 v, char* name, int n, int p, int x, int y, int flag) {
     int num;
     int i;
-    char buf[40];
+    char buf[32];
 
     num = HealthMeterNum;
     if (num >= 3) {
         ErrorPrintf(sBossStr.errFmt, HealthMeterNum);
         return -1;
     }
-    HealthMeterNum = num + 1;
+    HealthMeterNum++;
     if (flag != 0) {
         HealthMeterX = HealthMeterNextX;
         HealthMeterNextX = HealthMeterNextX + p;
