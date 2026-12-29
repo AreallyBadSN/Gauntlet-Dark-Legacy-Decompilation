@@ -450,25 +450,7 @@ static inline void AnimFixPos(anode* root, animinfo* info)
     info->setpanim = 1;
 }
 
-/* Xbox/PS2 DoSeqTexMods takes (mbnode*, atreeseq*, int). The in-place
- * expansion below remains reconstruction debt: replacing it with this real
- * by-value helper adds an instruction to the GC fixed-frame wrapper. */
-#define DoSeqTexModsInPlace(context, frame, seq)                            \
-    {                                                                       \
-        s32 i;                                                              \
-        TEXMOD* texmod;                                                     \
-        s32 period;                                                         \
-                                                                            \
-        for (i = 0; i < (seq)->ntexmods; i++) {                             \
-            texmod = &(seq)->texmods[i];                                    \
-            period = texmod->frames * texmod->rate;                         \
-            if ((frame) > period && (seq)->repeat != 0 && period > 1) {      \
-                (frame) %= period;                                          \
-            }                                                               \
-            DoTexModSeqSub((context), texmod, (frame));                     \
-        }                                                                   \
-    }
-
+/* Xbox/PS2 DoSeqTexMods takes (mbnode*, atreeseq*, int). */
 static inline void DoSeqTexMods(MBObject* context, atreeseq* seq, s32 frame)
 {
     s32 i;
@@ -491,7 +473,6 @@ s32 DoAnimateTreeFrame(atree* tree, s32 sequence, s32 frame, s32 recurse)
 {
     animinfo* info;
     anode* root;
-    atreeseq* seq;
     s32 result;
 
     root = tree->root;
@@ -499,9 +480,7 @@ s32 DoAnimateTreeFrame(atree* tree, s32 sequence, s32 frame, s32 recurse)
     result = AnimateTreeFrame(sAtreeZero, info, sequence, frame, frame);
     if (recurse > 0) {
         if (info->seqheader != NULL) {
-            void* obj = root->obj;
-            seq = &info->seqheader[sequence];
-            DoSeqTexModsInPlace(obj, frame, seq);
+            DoSeqTexMods(root->obj, &info->seqheader[sequence], frame);
         }
         AnimateNode(root, info, recurse);
     }
