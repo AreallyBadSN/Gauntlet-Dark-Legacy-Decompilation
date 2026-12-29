@@ -845,22 +845,28 @@ void SetScrollLevelMsgList(s32 level, const char* suffix)
     scroll_level_msg = FindStringMessageSub(&gScrollMsgList[level], buf);
 }
 
-/* ==== 0x8001FC4C FindStringMessageListSub_8001FC4C ==== */
-s32 FindStringMessageListSub_8001FC4C(s32 list, const u8* name)
+/* Same search as FindStringMessageSub below, expanded in place by the caller. */
+static inline s32 FindMessageName(StrList* p, const u8* name)
 {
     s32 i;
     s32 nameOffset;
 
-    for (i = 0; i < gScrollMsgList[list].nName; i++) {
-        nameOffset = gScrollMsgList[list].nameOff[i];
-        if (stricmp(gScrollMsgList[list].nameData + nameOffset, name) == 0) {
+    for (i = 0; i < p->nName; i++) {
+        nameOffset = p->nameOff[i];
+        if (stricmp(p->nameData + nameOffset, name) == 0) {
             break;
         }
     }
-    if (i >= gScrollMsgList[list].nName) {
+    if (i >= p->nName) {
         i = -1;
     }
     return i;
+}
+
+/* ==== 0x8001FC4C FindStringMessageListSub_8001FC4C ==== */
+s32 FindStringMessageListSub_8001FC4C(s32 list, const u8* name)
+{
+    return FindMessageName(&gScrollMsgList[list], name);
 }
 
 /* ==== 0x8001FCE4 FindStringMessageSub ==== */
