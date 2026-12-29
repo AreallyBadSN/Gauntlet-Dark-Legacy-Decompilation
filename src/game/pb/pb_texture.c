@@ -186,13 +186,11 @@ void pbInitTlutRegions(void) {
     u8* slot;
 
     for (i = lbl_80348FC8[0]; i < lbl_80348FD0[0]; i++) {
-        slot = mgr + i * 0x10;
-        GXInitTlutRegion((GXTlutRegion*)(slot + 0x30), addr, 1);
+        GXInitTlutRegion(&((GXTlutRegion*)(mgr + 0x30))[i], addr, 1);
         addr += 0x200;
     }
     for (; i < lbl_80348FD0[1]; i++) {
-        slot = mgr + i * 0x10;
-        GXInitTlutRegion((GXTlutRegion*)(slot + 0x30), addr, 0x10);
+        GXInitTlutRegion(&((GXTlutRegion*)(mgr + 0x30))[i], addr, 0x10);
         addr += 0x2000;
     }
     GXSetTlutRegionCallback(sTlutRegionCallback);
