@@ -565,7 +565,7 @@ s32 fn_8006DC64(NcCamera* cam, NcPlayer* player, Vec3* pt, s32 mode) {
 /* LimitTranslate is a real NEWCAM helper on PS2/Xbox. Its PDB locals vel
  * and desiredVel are both float[3]; these replace the old caller's 8- and
  * 16-byte unexplained reservations. Preserve the GC signed-byte history
- * cursor and double averaging intermediate. The remaining 40-byte caller
+ * cursor and double averaging intermediate. The remaining 32-byte caller
  * reservation is still unrecovered source debt. */
 static inline s32 LimitTranslate(NcCamera* cam)
 {
@@ -598,6 +598,63 @@ static inline s32 LimitTranslate(NcCamera* cam)
     return vel[0] != 0.0 || vel[1] != 0.0 || vel[2] != 0.0;
 }
 
+/* The next three helpers carry names from the Xbox symbol list (NEWCAM.OBJ).
+ * Their bodies come from the code expanded in fn_8006DF34; the parameter
+ * lists are inferred, not proven. */
+static inline void TransGetYawPitch(NcMarker* marker, f32* yaw, f32* pitch)
+{
+    f64 d;
+
+    if (marker != NULL) {
+        d = marker->yaw - 3.141592654;
+        if (d > 3.141592654) {
+            d -= 6.283185308;
+        } else if (d <= -3.141592654) {
+            d = 6.283185308 + d;
+        }
+        *yaw = d;
+    } else {
+        *yaw = 0.0f;
+    }
+
+    if (marker != NULL) {
+        *pitch = -marker->pitch;
+    } else {
+        *pitch = 0.0f;
+    }
+}
+
+static inline void StdCamMoveAvgArrow(Vec3* pos)
+{
+    if (lbl_80344A78 != NULL) {
+        CopyMat4((f32*)gIdentityMatrix, (f32*)lbl_80344A78);
+        ((f32*)lbl_80344A78)[12] = pos->x;
+        ((f32*)lbl_80344A78)[13] = pos->y;
+        ((f32*)lbl_80344A78)[14] = pos->z;
+    }
+}
+
+static inline s32 LimitDist(NcCamera* cam)
+{
+    f32 sd;
+    f64 inv;
+    s32 count, end, idx;
+    s8 i;
+
+    count = lbl_80343CD0;
+    sd = 0.0f;
+    i = cam->field_1A4;
+    end = cam->field_1A4 + count;
+    for (; i < end; i++) {
+        idx = i % count;
+        sd += cam->ring_dist[idx] - cam->distance;
+    }
+    inv = 1.0 / count;
+    sd *= inv;
+    cam->distance += sd;
+    return sd != 0.0;
+}
+
 /*
  * fn_8006DF34 -- standard-camera per-frame update (UpdateCam's normal path).
  * Pulls the player average into the attention-history ring, converges yaw/pitch
@@ -609,26 +666,16 @@ static inline s32 LimitTranslate(NcCamera* cam)
  * [callers: UpdateCam, fn_8006F16C, fn_8006E654]
  */
 s32 fn_8006DF34(NcCamera* cam) {
+    f32 target[2]; /* yaw, pitch; one array is inferred from the stack layout */
     Vec3 avg;
-    u8 unused2[40];
+    u8 unused2[32];
     NcMarker* marker;
     CameraData* bounds;
-    f32 yawT;
-    f32 yaw;
-    f32 pitchT;
-    f32 pitch;
-    f64 d;
-    f64 inv;
-    f32 sd;
     f32 mn;
     f32 mx;
     s32 interp;
     s32 moved;
     s32 distMoved;
-    s8 i2;
-    s32 end2;
-    s32 idx2;
-    s32 count2;
 
     if (CamGetPlayerAvgPos(&avg, 5) == 0) {
         return 1;
@@ -645,40 +692,19 @@ s32 fn_8006DF34(NcCamera* cam) {
     MBTreeSetAlpha(sTriggerCameras[lbl_80343CF8].node, lbl_80344A74, 0);
     lbl_80344A74 += 8;
 
-    if (lbl_80344A78 != NULL) {
-        CopyMat4((f32*)gIdentityMatrix, (f32*)lbl_80344A78);
-        ((f32*)lbl_80344A78)[12] = avg.x;
-        ((f32*)lbl_80344A78)[13] = avg.y;
-        ((f32*)lbl_80344A78)[14] = avg.z;
-    }
+    StdCamMoveAvgArrow(&avg);
 
-    if (marker != NULL) {
-        d = marker->yaw - 3.141592654;
-        if (d > 3.141592654) {
-            d -= 6.283185308;
-        } else if (d <= -3.141592654) {
-            d = 6.283185308 + d;
-        }
-        yawT = d;
-    } else {
-        yawT = 0.0f;
-    }
-
-    if (marker != NULL) {
-        pitchT = -marker->pitch;
-    } else {
-        pitchT = 0.0f;
-    }
+    TransGetYawPitch(marker, &target[0], &target[1]);
 
     if (lbl_80344768 > 1) {
         f32 bound = -((NcLevelData*)gCurLevel)->camera->minpitch;
-        if (pitchT < bound) {
-            bound = pitchT;
+        if (target[1] < bound) {
+            bound = target[1];
         }
-        pitchT = bound;
+        target[1] = bound;
     }
 
-    interp = fn_80070144(yawT, pitchT, cam);
+    interp = fn_80070144(target[0], target[1], cam);
 
     moved = LimitTranslate(cam);
 
@@ -699,23 +725,9 @@ s32 fn_8006DF34(NcCamera* cam) {
         CalcDist(&cam->direction, &cam->ring_pos[cam->field_1A4], cam->planes,
                  cam->yaw, cam->dist_current);
 
-    count2 = lbl_80343CD0;
-    sd = 0.0f;
-    i2 = cam->field_1A4;
-    end2 = cam->field_1A4 + count2;
-    for (; i2 < end2; i2++) {
-        idx2 = i2 % count2;
-        sd += cam->ring_dist[idx2] - cam->distance;
-    }
-    inv = 1.0 / count2;
-    sd *= inv;
-    cam->distance += sd;
-    distMoved = sd != 0.0;
+    distMoved = LimitDist(cam);
 
-    yaw = cam->yaw;
-    pitch = cam->pitch;
-    YawVec3(lbl_80127D40, &cam->direction, -yaw);
-    PitchVec3((f32*)&cam->direction, (f32*)&cam->direction, -pitch);
+    CalcLookdir(&cam->direction, cam->yaw, cam->pitch);
     DoShake(&cam->position, &cam->attention);
 
     cam->position.x = cam->direction.x * -cam->distance + cam->attention.x;
