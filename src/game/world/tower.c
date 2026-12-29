@@ -39,7 +39,7 @@
 
 /* --- external subsystem callees (names already mapped elsewhere) --- */
 extern void* FindWORLDOBJ();
-extern int   ResolveWorldData(int a, int b);
+extern void  ResolveWorldData(s32 worldlevel);
 extern int   AtreeMatch(void* obj, char* name, int flag);
 extern s32   CaptionText(s32 a, s32 b, s32 c, s32 d, s32 e);
 extern void  CaptionTextReset(void);
@@ -491,6 +491,16 @@ int towerGetLevelFlag(u8* rec, int level) {
     return rec[offset + level + LEVEL_STATUS_BYTES_OFF];
 }
 
+/* Set a completion bit; if it was already set, set it in the next mask too.
+ * The helper is inferred from its two inlined copies; its name is ours. */
+static inline void RecordLevelMask(Player* rec, s32 set, s32 mask) {
+    if ((rec->save.stuff[rec->character].level_masks[set] & mask) != 0) {
+        rec->save.stuff[rec->character].level_masks[set + 1] |= mask;
+    } else {
+        rec->save.stuff[rec->character].level_masks[set] |= mask;
+    }
+}
+
 /* Record level/boss completion across players (ResolveWorldData, sets
  * masks 0xDDC-0xDE2 and status byte 0x1CD0). */
 void towerRecordLevelBeaten(int level, int world) {
@@ -498,7 +508,7 @@ void towerRecordLevelBeaten(int level, int world) {
 
     lbl_803448A8 = world;
     lbl_803448AC = level;
-    ResolveWorldData((level << 8) | (world & 0xFF), world);
+    ResolveWorldData((level << 8) | (world & 0xFF));
     for (i = 0; i < 4; i++) {
         Player* rec = &gPlayers[i];
         s32 state = rec->state;
@@ -510,27 +520,14 @@ void towerRecordLevelBeaten(int level, int world) {
             s16 lvl = *(s16*)((u8*)gCurLevel + offsetof(level_data, rune));
 
             if (lvl > 0) {
-                int bit = lvl - 1;
-                int mask = 1 << bit;
-
-                if ((rec->save.stuff[rec->character].level_masks[0] & mask) != 0) {
-                    rec->save.stuff[rec->character].level_masks[1] |= mask;
-                } else {
-                    rec->save.stuff[rec->character].level_masks[0] |= mask;
-                }
+                RecordLevelMask(rec, 0, 1 << (lvl - 1));
             }
         }
         {
             s16 boss = *(s16*)((u8*)gCurLevel + offsetof(level_data, legend));
 
             if (boss > 0) {
-                int mask = 1 << boss;
-
-                if ((rec->save.stuff[rec->character].level_masks[2] & mask) != 0) {
-                    rec->save.stuff[rec->character].level_masks[3] |= mask;
-                } else {
-                    rec->save.stuff[rec->character].level_masks[2] |= mask;
-                }
+                RecordLevelMask(rec, 2, 1 << boss);
             }
         }
         ((u8*)rec)[rec->character * 14 + level + LEVEL_STATUS_BYTES_OFF] |= (1 << world);
