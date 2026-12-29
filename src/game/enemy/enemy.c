@@ -7410,9 +7410,9 @@ int fn_800511D0(int milestone, f32 tolerance)
     pos[0] = sMilestones[milestone].objgrp.worldmat[3][0];
     pos[1] = sMilestones[milestone].objgrp.worldmat[3][1];
     pos[2] = sMilestones[milestone].objgrp.worldmat[3][2];
-    temp[0] = sMilestones[milestone].objgrp.worldmat[2][0];
-    temp[1] = sMilestones[milestone].objgrp.worldmat[2][1];
     temp[2] = sMilestones[milestone].objgrp.worldmat[2][2];
+    temp[1] = sMilestones[milestone].objgrp.worldmat[2][1];
+    temp[0] = sMilestones[milestone].objgrp.worldmat[2][0];
     base = 3.141592654 + atan2(temp[0], temp[2]);
     base = enemy_normalized_heading(base);
     m = sMilestones;
