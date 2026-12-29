@@ -4472,8 +4472,7 @@ model_ready:
         InitPlayerMissiles(p);
     }
     cls = p->character;
-    c = p->hidden_code;
-    if (c != NULL) {
+    if ((c = p->hidden_code) != NULL) {
         strcpy(name, c);
         for (c = name; *c != 0; c++) {
             *c = (char)toupper(*c);

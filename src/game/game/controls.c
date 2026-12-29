@@ -841,8 +841,7 @@ s32 assign_controller(s32 pad)
     if (lbl_803445D8 != 0) {
         return -1;
     }
-    p = &lbl_8011A268[pad];
-    if (*p >= 0) {
+    if (*(p = &lbl_8011A268[pad]) >= 0) {
         return *p;
     }
     if (lbl_80344610[0] != 2) {
