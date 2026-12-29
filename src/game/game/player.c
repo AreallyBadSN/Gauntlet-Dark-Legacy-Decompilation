@@ -3172,12 +3172,33 @@ s32 OtherPlayerOnOtherMovingObject(s32 i, WorldObj* obj) {
     return 0;
 }
 
+/*
+ * Shared body of heal_player and the loop in do_heal_players.  The target
+ * expands it there; the helper and its name are reconstructions.
+ */
+static inline s32 HealPlayer(Player* p, f32 amount) {
+    f32 cap;
+
+    cap = 100.0 * (p->level - 1) + 500.0;
+    if (cap > 9999.0f) {
+        cap = 9999.0f;
+    }
+    if (amount > 0.0f && p->health >= cap) {
+        return 0;
+    }
+    p->health += amount;
+    if (p->health > cap) {
+        p->health = cap;
+        return 1;
+    }
+    return 2;
+}
+
 /* Heal-others potion: heal every other player in range of p.          */
 void do_heal_players(f32 amount, Player* p, f32 (*mat)[4]) {
     Player* q;
     f32 give;
     f32 cap;
-    f32 giveq;
     f32 d;
     s32 i;
     s32 typ;
@@ -3198,29 +3219,18 @@ void do_heal_players(f32 amount, Player* p, f32 (*mat)[4]) {
                 p->health = cap;
             }
         }
-        giveq = 0.5 * amount;
         typ = 50;
         for (i = 0; i < 4; i++) {
             if (i == p->index) {
                 continue;
             }
-            q = (Player*)((u8*)gPlayers + i * 13148);
+            q = &gPlayers[i];
             if (q->state != 1) {
                 continue;
             }
             d = fqdist(p->pos[0] - q->pos[0], p->pos[2] - q->pos[2]);
             if (d < p->magic_power) {
-                cap = 100.0 * (q->level - 1) + 500.0;
-                if (cap > 9999.0f) {
-                    cap = 9999.0f;
-                }
-                if (!(giveq > 0.0f && q->health >= cap)) {
-                    f32* qh = &q->health;
-                    *qh += giveq;
-                    if (*qh > cap) {
-                        *qh = cap;
-                    }
-                }
+                HealPlayer(&gPlayers[i], 0.5 * amount);
             }
         }
         msgPost(0x93, p->index, (u32)p->pos);
@@ -3232,21 +3242,7 @@ void do_heal_players(f32 amount, Player* p, f32 (*mat)[4]) {
 
 /* Heal one player; 0 = already full, 1 = capped, 2 = healed.          */
 s32 heal_player(Player* p, f32 amount) {
-    f32 cap;
-
-    cap = 100.0 * (p->level - 1) + 500.0;
-    if (cap > 9999.0f) {
-        cap = 9999.0f;
-    }
-    if (amount > 0.0f && p->health >= cap) {
-        return 0;
-    }
-    p->health += amount;
-    if (p->health > cap) {
-        p->health = cap;
-        return 1;
-    }
-    return 2;
+    return HealPlayer(p, amount);
 }
 
 /* Level-scaled maximum health (9999 cap).                             */
