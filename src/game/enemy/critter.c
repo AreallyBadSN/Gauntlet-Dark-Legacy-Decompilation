@@ -6645,6 +6645,7 @@ static inline void CritterDamagePlayerInline(Player *player, Critter *c,
 static void CritterReleasePlayer(Critter *c, CritterDamageDef *damageDef, f32 *dir, s32 held)
 {
     Player *pp;
+    s32 flags;
 
     pp = &gPlayers[held];
     PlayerUnsetParent(pp);
@@ -6656,9 +6657,8 @@ static void CritterReleasePlayer(Critter *c, CritterDamageDef *damageDef, f32 *d
     dir[0] = dir[0] * damageDef->minSpeed;
     dir[1] = dir[1] * damageDef->minSpeed;
     dir[2] = dir[2] * damageDef->minSpeed;
-    CritterDamagePlayer(pp, c, damageDef,
-                        DMG_THROWN | DMG_BLOWNAWAY | DMG_KNOCKBACK, dir, 0.5f,
-                        0);
+    flags = DMG_THROWN | DMG_BLOWNAWAY | DMG_KNOCKBACK;
+    CritterDamagePlayer(pp, c, damageDef, flags, dir, 0.5f, 0);
     c->unk128 = -1;
 }
 
