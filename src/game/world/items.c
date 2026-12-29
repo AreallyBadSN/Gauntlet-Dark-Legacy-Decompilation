@@ -7622,27 +7622,28 @@ next_start:
 
 void SetPlayerStartPos(s32 idx)
 {
-    u8*  base = (u8*)&sItemRuntime;
-    f32* posY;
+    ItemRuntime* runtime = &sItemRuntime;
+    f32* startY;
 
     if (idx > sLastPlayerStart) {
         idx = 0;
     }
-    posY = (f32*)((u32)base + 3092);
-    if ((double)*(f32*)((u8*)posY + idx * 12) <= -100000.0) {
+    startY = (f32*)((u32)runtime +
+                    offsetof(ItemRuntime, playerStartPositions[0].y));
+    if (*(f32*)((u8*)startY + idx * sizeof(PlayerStart)) <= -100000.0) {
         idx = 0;
     }
     if (WorldOpen(crystal_order[idx]) == 0) {
         idx = 0;
     }
-    gDefaultPlayerPosition[0] = *(f32*)(base + idx * 12 + 3088);
-    gDefaultPlayerPosition[1] = *(f32*)((u8*)posY + idx * 12);
-    gDefaultPlayerPosition[2] = *(f32*)(base + idx * 12 + 3096);
-    gPlayerStartYaw = *(f32*)(base + idx * 4 + 3032);
-    if (*(u32*)(base + idx * 4 + 5596) == 0) {
+    gDefaultPlayerPosition[0] = runtime->playerStartPositions[idx].x;
+    gDefaultPlayerPosition[1] = *(f32*)((u8*)startY + idx * sizeof(PlayerStart));
+    gDefaultPlayerPosition[2] = runtime->playerStartPositions[idx].z;
+    gPlayerStartYaw = runtime->playerStartYaw[idx];
+    if (runtime->startCameras[idx] == NULL) {
         idx = 0;
     }
-    CurTransmitter = *(TriggerCamera**)(base + idx * 4 + 5596);
+    CurTransmitter = runtime->startCameras[idx];
 }
 
 void GetMilestonePos(s32 idx, f32* out)
