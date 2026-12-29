@@ -2809,7 +2809,7 @@ s32 fn_8005D730(Player* player, Item* item)
         result = 1;
         if (item->action == 2) {
             if (info->item.subtype == 47) {
-                s32 amount = *(s32*)&item->data.raw[4];
+                int amount = *(s32*)&item->data.raw[4];
 
                 if (amount >= 25) {
                     msgPost(17, player->index, (char*)player->col_pos);
@@ -2933,7 +2933,7 @@ s32 fn_8005D730(Player* player, Item* item)
     case 8:
         if ((player->flags & 1) == 0 &&
             sMusicFadeBase >= player->fxhittime) {
-            s32 rawSubtype = data->subtype;
+            int rawSubtype = data->subtype;
             s32 subtype = rawSubtype;
             s32 damageType = 2;
             s32 flags = info->item.properties | 0x80;
@@ -3015,20 +3015,16 @@ s32 fn_8005D730(Player* player, Item* item)
         break;
 
     case 5: {
-        s16 flags = *(s16*)&item->data.raw[4];
-
-        if ((flags & 0x100) != 0) {
+        if ((*(s16*)&item->data.raw[4] & 0x100) != 0) {
             u8* record = *(u8**)&item->data.raw[0];
 
             if (record != NULL && (u8*)player->floor_name2 != record) {
-                u8* worldRecords = (u8*)gWorldInfo.wobjs;
-                u8* wanted = (u8*)player->floor_name2;
                 s32 index = *(s16*)(record + 0x2E);
                 s32 found = 0;
 
                 while (index >= 0) {
-                    record = worldRecords + index * 0x3C;
-                    if (record == wanted) {
+                    record = (u8*)gWorldInfo.wobjs + index * 0x3C;
+                    if (record == (u8*)player->floor_name2) {
                         found = 1;
                         break;
                     }
@@ -3040,11 +3036,11 @@ s32 fn_8005D730(Player* player, Item* item)
                 }
             }
             if (item->playermask == 0 && lbl_8034476C > 1 &&
-                (flags & 0x400) != 0) {
+                (*(s16*)&item->data.raw[4] & 0x400) != 0) {
                 msgPost(126, player->index, (char*)player->col_pos);
             }
         } else if (item->playermask == 0 && lbl_8034476C > 1 &&
-                   (flags & 0x400) != 0) {
+                   (*(s16*)&item->data.raw[4] & 0x400) != 0) {
             msgPost(127, player->index, (char*)player->col_pos);
         }
 
