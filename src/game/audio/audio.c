@@ -526,6 +526,7 @@ s32 AudioKillMask(s32 mask)
 s32 AudioAng(f32* pos)
 {
     f32 rel[3];
+    f32 len;
     f32 dist;
     f32 dot;
     s32 pan;
@@ -538,7 +539,8 @@ s32 AudioAng(f32* pos)
     rel[1] = pos[1] - gCameras[76];
     rel[2] = pos[2] - gCameras[77];
     rel[1] = lbl_80345930;                    /* 0.0f: flatten to ground plane */
-    dist = NormalVector(rel) / lbl_80345960;  /* normalise by 20.0f */
+    len = NormalVector(rel);
+    dist = len / lbl_80345960;                /* normalise by 20.0f */
     dot = rel[0] * gCameras[1] + rel[1] * gCameras[2] + rel[2] * gCameras[3];
     pan = (s32)(127.5 * dot * ((1.0 < dist) ? 1.0 : (f64)dist) + 127.5);
     if (gCameras[3] * rel[0] > gCameras[1] * rel[2]) {
