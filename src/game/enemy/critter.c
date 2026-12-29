@@ -5430,7 +5430,7 @@ Critter *CritterLineCollide(f32 *origin, f32 *forward, f32 dotThresh,
             cur = cur->next;
         } else {
             i++;
-            for (; i < count; i++) {
+            for (; i < lbl_8034466C; i++) {
                 cur = &pool[i];
                 if (cur->state >= 2 && cur->parent == NULL) {
                     break;
