@@ -471,8 +471,8 @@ int msgPost(int idx, int param, char* position)
 
     msgData = (MsgData*)&lbl_80124E58;
     descOffset = idx * sizeof(MsgDesc);
-    desc = (MsgDesc*)((u8*)&msgData->desc[0] + descOffset);
     boxes = gMsgBoxes;
+    desc = (MsgDesc*)((u8*)&msgData->desc[0] + descOffset);
 
     if (idx < 0 || idx >= gMsgDescCount) {
         return 0;
@@ -552,11 +552,7 @@ int msgPost(int idx, int param, char* position)
         }
     }
 
-    if (desc->param >= 0) {
-        descOffset = 1;
-    } else {
-        descOffset = StringTextNum(desc->type);
-    }
+    descOffset = (desc->param >= 0) ? 1 : StringTextNum(desc->type);
     textType = desc->type;
     textParam = desc->param;
     height = StringTextHeight(textType, textParam, lineCount, 1.0f) + 0x10;
