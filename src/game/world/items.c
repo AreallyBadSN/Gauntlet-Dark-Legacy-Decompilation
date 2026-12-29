@@ -97,6 +97,11 @@ typedef struct PlayerStart {
     f32 z;
 } PlayerStart;
 
+typedef struct ItemOverlayState {
+    s32 field_00;
+    u8  _pad04[0x44];
+} ItemOverlayState; /* 0x48 */
+
 typedef struct ItemRuntime {
     /* 0x0000 */ f32 wobjX[150];
     /* 0x0258 */ f32 wobjNodeY[150];
@@ -114,6 +119,12 @@ typedef struct ItemRuntime {
     MilestoneParam milestones[128];
     u8 _pad7214[0xC];
     /* 0x7220 */ void* wobjTarget[150];
+    /* 0x7478 */ struct mbnode* seeThroughNodes[4];
+    /* 0x7488 */ s32 field_7488[4];
+    /* 0x7498 */ s32 field_7498[4];
+    /* 0x74A8 */ s32 field_74A8[4];
+    /* 0x74B8 */ void* playerNodes[4];
+    /* 0x74C8 */ ItemOverlayState overlays[4];
 } ItemRuntime;
 
 typedef struct ItemStrings {
@@ -5678,9 +5689,8 @@ void InitItemInfoData(void)
 {
     u8* runtime = (u8*)&sItemRuntime;
     iteminfo* infos = gWorldInfo.iteminfo;
-    s32 info_count = gWorldInfo.niteminfos;
     s32 i;
-    s32 offset;
+    s32 info_count = gWorldInfo.niteminfos;
 
     sDeathItemInfo = 0;
     sChestAtree = 0;
@@ -5688,13 +5698,11 @@ void InitItemInfoData(void)
     sKeyringAtree = 0;
 
     if (sGoodWizObj != 0 || sItemFile1Buf != 0 || sPowerupsBuf != 0) {
-        s32 j;
-
-        for (j = 0, offset = 0; j < info_count; j++, offset += 0x50) {
+        for (i = 0; i < info_count; i++) {
             iteminfo* info;
             s32 also_wads;
 
-            info = (iteminfo*)((u8*)infos + offset);
+            info = &infos[i];
             also_wads = (info->type == 3) ? 1 : 0;
 
             info->item.atreeheader = AtreeMatchAnyHeader(
@@ -5711,36 +5719,20 @@ void InitItemInfoData(void)
         }
     }
 
-    {
-        s32 overlay_offset;
-
-        i = 0;
-        overlay_offset = 0;
-        offset = 0;
-        do {
-            u8* player_runtime;
-            u8* overlay_runtime;
-            mbnode** node_slot;
-            void* node;
-
-            node = MBNewNode(sItemsRootNode, 0, 4);
-            player_runtime = runtime + offset;
-            *(void**)(player_runtime + 0x74B8) = node;
-            overlay_runtime = runtime;
-            overlay_runtime += overlay_offset;
-            *(s32*)(player_runtime + 0x74A8) = 0;
-            *(s32*)(overlay_runtime + 0x74C8) = 0;
-            *(node_slot = (mbnode**)(player_runtime + 0x7478)) =
-                MBOX_NewObject(sSeeThroughObjectName, 0, sItemsRootNode,
-                               0x04200000);
-            MBTreeSetFlags(*node_slot, 1, 0);
-            (*node_slot)->zmod = -800;
-            i++;
-            overlay_offset += 0x48;
-            *(s32*)(player_runtime + 0x7498) = 0;
-            offset += 4;
-            *(s32*)(player_runtime + 0x7488) = 0;
-        } while (i < 4);
+    for (i = 0; i < 4; i++) {
+        ((void**)(runtime + offsetof(ItemRuntime, playerNodes)))[i] = MBNewNode(sItemsRootNode, 0, 4);
+        ((s32*)(runtime + offsetof(ItemRuntime, field_74A8)))[i] = 0;
+        ((ItemOverlayState*)(runtime + offsetof(ItemRuntime, overlays)))[i].field_00 = 0;
+        ((mbnode**)(runtime + offsetof(ItemRuntime, seeThroughNodes)))[i] =
+            MBOX_NewObject(sSeeThroughObjectName, 0, sItemsRootNode,
+                           0x04200000);
+        MBTreeSetFlags(
+            ((mbnode**)(runtime + offsetof(ItemRuntime, seeThroughNodes)))[i],
+            1, 0);
+        ((mbnode**)(runtime + offsetof(ItemRuntime, seeThroughNodes)))[i]
+            ->zmod = -800;
+        ((s32*)(runtime + offsetof(ItemRuntime, field_7498)))[i] = 0;
+        ((s32*)(runtime + offsetof(ItemRuntime, field_7488)))[i] = 0;
     }
 }
 
