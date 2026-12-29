@@ -89,7 +89,10 @@ extern s32 lbl_801232C8[]; /* per-player name/track id table, stride 4 */
 extern char lbl_801232DC[6][8]; /* material names used by music cues */
 extern char lbl_80114A48[]; /* SOUNDS string table */
 extern Player gPlayers[4]; /* gPlayerRecords[4], stride 0x335C */
-extern u8 sSpeechNameBuf[];  /* scratch name buffer; aliases per-class speech id tables at offsets */
+/* Scratch name buffer; the per-class speech id tables behind it are reached from
+ * this base. Defined here, not extern: the target loads its address once at
+ * function entry, the way MWCC addresses a file's own .bss. */
+u8 sSpeechNameBuf[0x40];
 extern char lbl_80348534[8];  /* "SHOP_%c" fmt (sdata2) */
 extern char lbl_80114C9C[];   /* "S_SHOP_%c" fmt (rodata) */
 extern u8 lbl_8028BCB8[];
@@ -359,12 +362,10 @@ void AudioStopMusicB(void)
 
 void MapMusicStart(void)
 {
-    char* buf;
     int ch;
     int ch2;
     int h;
 
-    buf = (char*)sSpeechNameBuf;
     ch = LevelLetter(0);
     AudioKillBySound(S_SELECTMUS);
     if (sSelectStreamHandle >= 0) {
@@ -378,11 +379,11 @@ void MapMusicStart(void)
     if ((signed char)ch == 76) {
         return;
     }
-    sprintf(buf, "MAP_%c", (signed char)ch);
-    AudioRegisterNameBanks(buf, 0);
+    sprintf((char*)sSpeechNameBuf, "MAP_%c", (signed char)ch);
+    AudioRegisterNameBanks((char*)sSpeechNameBuf, 0);
     ch2 = LevelLetter(0);
-    sprintf(buf, "S_MAP_%c", (signed char)ch2);
-    h = AudioFindSound(buf, -1, 1);
+    sprintf((char*)sSpeechNameBuf, "S_MAP_%c", (signed char)ch2);
+    h = AudioFindSound((char*)sSpeechNameBuf, -1, 1);
     if (h >= 0) {
         sndFxPlayHandle(h, lbl_80343B4C, 1);
     }
@@ -652,7 +653,6 @@ typedef struct MusicCuePair {
 void AudioBuildMusicName(void)
 {
     char* strings = lbl_80114A48;
-    char* buf = (char*)sSpeechNameBuf;
     char* material;
     MusicCuePair best = { -1, -1 };
     u32 i;
@@ -664,29 +664,29 @@ void AudioBuildMusicName(void)
 
         material = (char*)lbl_801232DC + off;
         if (material[0] == '*') {
-            sprintf(buf, strings + 692, material + 1);
+            sprintf((char*)sSpeechNameBuf, strings + 692, material + 1);
         } else if (gCurLevel->bosstype >= 0) {
-            sprintf(buf, strings + 704, material, (s8)LevelLetter(0));
+            sprintf((char*)sSpeechNameBuf, strings + 704, material, (s8)LevelLetter(0));
         } else {
-            sprintf(buf, strings + 716, material, (s8)LevelLetter(0));
+            sprintf((char*)sSpeechNameBuf, strings + 716, material, (s8)LevelLetter(0));
         }
-        found = AudioFindSound(buf, -1, 0);
-        cue = (s32*)(buf + off);
+        found = AudioFindSound((char*)sSpeechNameBuf, -1, 0);
+        cue = (s32*)((char*)sSpeechNameBuf + off);
         cue[16] = found;
         if (*(cue += 16) < 0) {
             continue;
         }
 
         if (material[0] == '*') {
-            sprintf(buf, strings + 728, material + 1);
+            sprintf((char*)sSpeechNameBuf, strings + 728, material + 1);
         } else if (gCurLevel->bosstype >= 0) {
-            sprintf(buf, strings + 740, material, (s8)LevelLetter(0));
+            sprintf((char*)sSpeechNameBuf, strings + 740, material, (s8)LevelLetter(0));
         } else {
-            sprintf(buf, strings + 756, material, (s8)LevelLetter(0));
+            sprintf((char*)sSpeechNameBuf, strings + 756, material, (s8)LevelLetter(0));
         }
         {
             s32* stop;
-            *(stop = &cue[1]) = AudioFindSound(buf, -1, 0);
+            *(stop = &cue[1]) = AudioFindSound((char*)sSpeechNameBuf, -1, 0);
             if (best.rotate < 0) {
                 s32 rotate = cue[0];
                 if (rotate >= 0) {
