@@ -3372,13 +3372,13 @@ s32 damage_player(s32 i, f32 dmg, s32 mode, u32 flags, f32* dir) {
                         (f32)red < -1.570796327) {
                         reduced_dmg = 0.0f;
                     } else {
-                        reduced_dmg = dam * 0.5;
+                        reduced_dmg = dam / 2.0;
                     }
                 } else {
                     reduced_dmg = 0.0f;
                 }
             } else {
-                reduced_dmg = dam * 0.5;
+                reduced_dmg = dam / 2.0;
             }
             if (dmg - reduced_dmg > 2.0 && p->timer_1FE <= 0) {
                 f32 clank = (f32)(0.01 * reduced_dmg);
