@@ -307,25 +307,18 @@ void DrawGlowTextMLines(f32 scale, s32 x, s32 y, s32* str)
 /* ==== 0x8001EBCC DrawGlowText (glow effect; skeleton) ==== */
 void DrawGlowText(f32 scale, s32 x, s32 y, u8* str)
 {
-    s32 span = glow_radius * 2;
     s32 phase;
-    u32 load;
-    u32 divisor;
     u32 prevFlags;
     u32 a;
     MBTextMsg* q;
-    u8* text;
 
-    load = pbLoad;
-    divisor = (u32)(glow_period + span);
-    phase = load;
-    phase -= (load / divisor) * divisor;
-    text = str;
+    phase = pbLoad;
+    phase -= pbLoad / (u32)(glow_period + glow_radius * 2) * (glow_period + glow_radius * 2);
 
-    if (phase > span) {
+    if (phase > glow_radius * 2) {
         phase = 0;
     } else if (phase > glow_radius) {
-        phase = span - phase;
+        phase = glow_radius * 2 - phase;
     }
     MBSetFontScaleSpace(scale, scale);
     prevFlags = MBSetFontFlags(0x4000);
@@ -333,12 +326,12 @@ void DrawGlowText(f32 scale, s32 x, s32 y, u8* str)
     MBSetFontColor(glow_color);
     a = (glow_radius + phase * 0xFF - 1) / glow_radius;
     MBSetFontAlpha(0x7F - (s32)a / 2);
-    q = MBDrawText(x, y, text);
+    q = MBDrawText(x, y, str);
     q->seq = (s16)lbl_803443E4;
     MBSetFontFlags(prevFlags);
     MBSetFontColor(0xFFFFFF);
     MBSetFontAlpha(0);
-    MBDrawText(x, y, text);
+    MBDrawText(x, y, str);
     MBSetFontScaleSpace(1.0f, 1.0f);
     gDrawTextY = y + FontHeightImpl(glow_font, scale);
 }
@@ -462,22 +455,34 @@ s32 StringTextWidth(s32 msg, s32 idx, f32 scale)
 }
 
 /* ==== 0x8001F050 StringTextWidthSub ==== */
-static inline s32 TextLinesWidth(u8** buf, s32 nlines, s32 color, f32 lh)
+/* Width of one line in the given font. The name is from the Xbox symbol list. */
+static inline s32 FontStringWidth(s32 font, u8* text, f32 scale)
 {
-    s32 j;
-    s32 w;
+    s32 width;
     s32 prev;
-    u8* ls;
-    s32 max = 0;
 
-    for (j = 0; j < nlines; j++) {
-        ls = buf[j];
-        prev = MBSetFont(color);
-        MBSetFontScaleSpace(lh, 0.0f);
-        w = MBFontStringWidth(ls);
-        if (prev != color) {
-            MBSetFont(prev);
-        }
+    prev = MBSetFont(font);
+    MBSetFontScaleSpace(scale, 0.0f);
+    width = MBFontStringWidth(text);
+    if (prev != font) {
+        MBSetFont(prev);
+    }
+    return width;
+}
+
+/* Splits a text into lines and returns the width of the longest one. */
+static inline s32 TextLinesWidth(u32 color, f32 lh, char* text)
+{
+    s32 w;
+    void* lines[18];
+    s32 j;
+    s32 max;
+    s32 n;
+
+    max = 0;
+    n = FixMLineText((s32*)text, (s32*)gTextWorkBuf, (s32*)lines);
+    for (j = 0; j < n; j++) {
+        w = FontStringWidth(color & 0xff, (u8*)lines[j], lh);
         if (w > max) {
             max = w;
         }
@@ -491,30 +496,23 @@ s32 StringTextWidthSub(f32 scale, StrList* p, s32 msg, s32 idx)
     MsgEnt* e = &p->msgs[msg];
     f32 lh = (f32)(scale * (f32)e->scale);
     u32 color = p->fontDesc[e->font].color;
-    void* buf2[18];
-    void* buf1[18];
-    u8 unused[4];
 
     if (idx >= 0) {
-        s32 nlines;
         if (idx >= e->count) {
             return 0;
         }
-        nlines = FixMLineText((s32*)(p->textData + p->textOff[e->first + idx]),
-                              (s32*)gTextWorkBuf, (s32*)buf2);
-        maxw = TextLinesWidth((u8**)buf2, nlines, color & 0xff, lh);
+        maxw = TextLinesWidth(color, lh, (char*)(p->textData + p->textOff[e->first + idx]));
     } else {
         s32 line;
-        s32 lineMax;
+        s32 w;
+
         for (line = 0;; line++) {
             if (line >= e->count) {
                 break;
             }
-            lineMax = FixMLineText((s32*)(p->textData + p->textOff[e->first + line]),
-                                   (s32*)gTextWorkBuf, (s32*)buf1);
-            lineMax = TextLinesWidth((u8**)buf1, lineMax, color & 0xff, lh);
-            if (lineMax > maxw) {
-                maxw = lineMax;
+            w = TextLinesWidth(color, lh, (char*)(p->textData + p->textOff[e->first + line]));
+            if (w > maxw) {
+                maxw = w;
             }
         }
     }
@@ -845,22 +843,28 @@ void SetScrollLevelMsgList(s32 level, const char* suffix)
     scroll_level_msg = FindStringMessageSub(&gScrollMsgList[level], buf);
 }
 
-/* ==== 0x8001FC4C FindStringMessageListSub_8001FC4C ==== */
-s32 FindStringMessageListSub_8001FC4C(s32 list, const u8* name)
+/* Same search as FindStringMessageSub below, expanded in place by the caller. */
+static inline s32 FindMessageName(StrList* p, const u8* name)
 {
     s32 i;
     s32 nameOffset;
 
-    for (i = 0; i < gScrollMsgList[list].nName; i++) {
-        nameOffset = gScrollMsgList[list].nameOff[i];
-        if (stricmp(gScrollMsgList[list].nameData + nameOffset, name) == 0) {
+    for (i = 0; i < p->nName; i++) {
+        nameOffset = p->nameOff[i];
+        if (stricmp(p->nameData + nameOffset, name) == 0) {
             break;
         }
     }
-    if (i >= gScrollMsgList[list].nName) {
+    if (i >= p->nName) {
         i = -1;
     }
     return i;
+}
+
+/* ==== 0x8001FC4C FindStringMessageListSub_8001FC4C ==== */
+s32 FindStringMessageListSub_8001FC4C(s32 list, const u8* name)
+{
+    return FindMessageName(&gScrollMsgList[list], name);
 }
 
 /* ==== 0x8001FCE4 FindStringMessageSub ==== */

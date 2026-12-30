@@ -44,6 +44,13 @@
  *   0x80090D6C serve_blits              blit build/project helper (jumptable)
  */
 
+/* The original was very likely compiled with "-inline auto,deferred": that way
+ * other_players_next_level is expanded in init_player_change by a plain call, and
+ * init_player_change is expanded once in do_player_select, where the nested call
+ * stays a call. The
+ * functions therefore stand in reverse order here. In deferred mode the compiler
+ * uses the pragma state at the end of the file for every function. */
+#pragma opt_propagation off
 #include "types.h"
 #include "game/options.h"
 #include "game/controls.h"
@@ -88,7 +95,6 @@ extern u32 lbl_80344824;   /* active-player bit mask */
 extern s32 lbl_80344A18;   /* per-(port+slot) card state (3=ready) */
 extern s32 lbl_80344A14;   /* per-(port+slot) card-present flag    */
 extern u8 lbl_80274578[];  /* vmu dir-info rows, 132B per (port,slot) */
-extern u8 lbl_80284A88[];  /* per-player file-entry menu table, 36B ea */
 extern char lbl_80348018[8]; /* save-file name prefix (5 chars checked) */
 s32 get_vmu_directory(s32 a, s32 b);
 extern s32 lbl_803448AC;   /* front-end screen id (8 = in-game shop?) */
@@ -96,7 +102,20 @@ extern s32 lbl_803448A8;   /* front-end sub-state                     */
 extern char* player_sumner_desc; /* the Sumner hidden-character tag  */
 s32 vmu_directory_exists();
 extern s32 gGameMode;
-extern char lbl_801143F8[];  /* select-screen string pool             */
+
+/* Start of this file's read-only data (0x801143F8). The first four texts and the
+ * last four belong to tables in the select-menu data page, which is still extern
+ * here, so they are named after their addresses. sStatNames is a made-up name. */
+const char lbl_801143F8[] = "selscrn_strength";
+const char lbl_8011440C[] = "selscrn_armor";
+const char lbl_8011441C[] = "selscrn_magic";
+const char lbl_8011442C[] = "selscrn_speed";
+const char* const sStatNames[4] = {"STRENGTH", "ARMOR", "MAGIC", "SPEED"};
+const char lbl_80114458[] = "VALKYRIE";
+const char lbl_80114464[] = "SORCERESS";
+const char lbl_80114470[] = "MINOTAUR";
+const char lbl_8011447C[] = "FALCONESS";
+
 extern char* lbl_80120104[]; /* per-class texture-name pointer table  */
 extern char lbl_80347F44[8];  /* "?" texture name (sdata)              */
 extern char lbl_80347F4C[8];  /* unarmed spec label fmt (sdata)        */
@@ -111,10 +130,7 @@ typedef struct StrBlock4 {
 } StrBlock4;
 extern s32 lbl_80344610[2]; /* mtap port status */
 extern u8  lbl_80343DEC;   /* current card port/slot byte */
-extern char lbl_80114718[];/* save-slot format string A */
-extern char lbl_80114724[];/* save-slot format string B */
 extern Player gPlayers[4]; /* 4-player array, stride 0x335C (game/player.h) */
-extern u8  lbl_80284878[]; /* 4 pages x 11 entries x 0xC blit table */
 extern u8  lbl_80121688[]; /* select-menu data page */
 extern s32 lbl_80343DD8;
 
@@ -154,23 +170,22 @@ typedef struct BlitEntry {
     s32 mode;
     s32 timer;
 } BlitEntry;
+/* This file's bss: it starts where the previous file's ends, and no other file uses it. */
+static BlitEntry lbl_80284878[4][11]; /* per player: the select-screen blits */
+static u8 lbl_80284A88[0x590];        /* per-player file-entry menu table, 36B ea */
 
 /* file-local view: the static placement table inside the select-menu data
  * page (lbl_80121688), 11 entries of 12 bytes starting at page+0x20 -- one
  * entry per BlitEntry slot, same index and same stride.  Verified entirely
  * in-TU: init_player_select's build loop and serve_blits' animate loop both
  * step j<11 with a 12-byte stride and read exactly +0x20/+0x24/+0x28 off the
- * entry; the first field is summed with the per-player x shift (*xp) before
+ * entry; the first field is summed with the per-player x shift before
  * MBCreateBlit/mbBlitCalcWidth's x argument, the second feeds the y
  * argument, and the third is float-converted into mbBlitCvtCoord/
- * mbBlitCalcWidth's scale argument.  Entries 9 and 10 are additionally
- * addressed directly (page+140.. / page+152..) alongside their matching
- * BlitEntry handles at blits+108 / blits+120.  Never cast a live pointer to
- * this type -- it exists only to feed offsetof() so the raw page/pe pointer
- * keeps its fused-immediate displacement addressing (see claim.law.
- * multifield-alias-defeats-indexed-addressing). */
+ * mbBlitCalcWidth's scale argument.  init_player_select indexes the table
+ * directly; serve_blits still uses offsetof() on its raw pointer. */
 typedef struct BlitPlacement {
-    s32 x;      /* +0x00 (page+0x20) blit x, before the per-player *xp shift */
+    s32 x;      /* +0x00 (page+0x20) blit x, before the per-player x shift */
     s32 y;      /* +0x04 (page+0x24) blit y                                  */
     s32 scale;  /* +0x08 (page+0x28) blit scale, converted to f32 at use     */
 } BlitPlacement;
@@ -282,12 +297,24 @@ typedef struct OptMenuLayout {
     s32 num_items;      /* 0x84 == OPTMENU.num_items */
 } OptMenuLayout;
 
+/* file-local view of the select-menu data page: the x position of each
+ * player's column, tables, and one 0xE8-byte option menu per player. */
+typedef struct SelMenu {
+    OptMenuLayout m;
+    u8 _tail[0x60];
+} SelMenu;
+
+typedef struct SelPage {
+    s32 xpos[4];
+    u8 _pad10[696];
+    SelMenu menus[4];   /* +0x2C8 == lbl_80121950 */
+} SelPage;
+
 /* ---- audio / front-end (other TUs) ---- */
 extern void AudioWelcome(s32 pidx, s32 flag);
 extern void AudioWelcomeBack(s32 pidx, s32 flag);
 extern void change_player(s32 i, s32 type);
 extern char lbl_801200B0[][4]; /* 4-char class name table */
-extern char lbl_801144A0[];    /* welcome-back blit format string */
 extern void AudioSelectReset(void);
 extern void AudioStopSelect(void);
 extern void init_titlescreen(void);
@@ -329,74 +356,6 @@ extern int  MBOX_BGLoadModelDone(void);
 extern void LockModels(int a);
 extern char lbl_80348024[7];
 
-/* ============================================================
- * NonMatching stubs.
- * ============================================================ */
-
-void reset_sel_menu(void)
-{
-    lbl_80344B80 = 0;
-    lbl_80344B7C = 0;
-}
-
-/* Boss-requirement getters: linear-search a 12-entry, 0x24-byte table keyed on
- * the boss id in entry[0]; return a field of the matching entry (0 if none). */
-s32 GetBossNumRunes(s32 boss)
-{
-    int i;
-    for (i = 0; i < 13; i++) {
-        if (boss == bossRuneReqTable[i].boss) {
-            return bossRuneReqTable[i].numRunes;
-        }
-    }
-    return 0;
-}
-
-s32 GetBossBeatFlag(s32 boss)
-{
-    int i;
-    for (i = 0; i < 13; i++) {
-        if (boss == bossRuneReqTable[i].boss) {
-            return bossRuneReqTable[i].beatFlag;
-        }
-    }
-    return 0;
-}
-
-/* Clamp/wrap a class-selection index into the valid range for the current
- * select mode, skipping classes that are locked.  The guard below is the
- * class-16 case of the same `1 << (class - 8)` P_SAVE_HEAD.class_unlock test
- * the rest of this TU uses: 0x100 == 1 << (16 - 8). */
-static s32 LimitSeltype(u8* player, s32 idx, s32 step)
-{
-    int flag;
-    if (gDemoMode != 0) {
-        if (idx < 4) {
-            idx = 7;
-        } else if (idx > 7) {
-            idx = 4;
-        }
-    } else {
-        flag = 0;
-        while (flag == 0) {
-            if (idx > 16) {
-                idx = 0;
-            }
-            if (idx < 0) {
-                idx = 16;
-            }
-            flag = 1;
-            if (idx == 16 &&
-                (*(u16*)(player + offsetof(Player, save.name) +
-                         offsetof(P_SAVE_HEAD, class_unlock)) & 0x100) == 0) {
-                idx += step;
-                flag = 0;
-            }
-        }
-    }
-    return idx;
-}
-
 static void do_sel_menu_8008E4F4(s32 player, u32 mode);
 
 /* ---- extra externs / protos used by do_player_select ---- */
@@ -410,7 +369,6 @@ extern s32 sFlags;         /* demo / cpu-select flags */
 extern s64 gControllerButtons; /* 64-bit; low half aliases sFlags */
 extern s32 gClockStepTicks;
 extern s32 gFrameTicks;
-extern char lbl_80347F40[4]; /* auto-select save name */
 extern void show_optmenu();
 extern s32 do_optmenu(void* menu, s32 serve);
 extern void remove_optmenu(void* menu);
@@ -445,1171 +403,6 @@ s32 serve_blits(s32 player);
 void update_class_attr(s32 player);
 void update_class_spec(s32 player);
 
-#pragma dont_inline on
-/* Top-level select state machine (invoked from gamemain / attract).
- * Returns 1 once every pad has sat idle long enough to leave the screen. */
-s32 do_player_select(void)
-{
-    u8* blitbase = lbl_80284878;
-    char* pool = lbl_801143F8;
-    u8* page = lbl_80121688;
-    s32 allIdle = 1;
-    s32 anySelecting = 0;
-    s32 servedMask = 0;
-    s32 i;
-    u8* pl;
-    s32 padoff;
-    s32 xoff;
-    s32 poff;
-    s32 boff;
-    s32 moff;
-    s32 choice;
-    s32 ch;
-    u8 unused[24];
-
-    if (lbl_80344BB0 > 0) {
-        lbl_80344BB0--;
-        if (lbl_80344BB0 == 0) {
-            AudioSelect(1);
-        } else {
-            DrawGlowText(1.0f, 0x154, 0x104, pool + 144);
-        }
-    }
-    lbl_803445DC = 1;
-    new_menu_accept(-1, 1);
-
-    pl = (u8*)gPlayers;
-    for (i = 0; i < 4; i++, pl += 13148) {
-        if (*(s32*)(pl + offsetof(Player, state)) == 0 && (lbl_80344824 & (1 << i))) {
-            new_player(i);
-        }
-    }
-    setup_vmu_entries();
-
-    pl = (u8*)gPlayers;
-    for (i = 4; i != 0; i--, pl += 13148) {
-        switch (*(s32*)(pl + offsetof(Player, state))) {
-        case 2:
-            anySelecting = 1;
-            allIdle = 0;
-            break;
-        case 3:
-            anySelecting = 1;
-            break;
-        }
-    }
-    if (lbl_80344824 == 0) {
-        lbl_80344BA8 = 1;
-    }
-    if (anySelecting) {
-        for (i = 0; i < 4; i++) {
-            if (serve_blits(i) != 0) {
-                servedMask |= 1 << i;
-            }
-        }
-        if (servedMask != 0) {
-            allIdle = 0;
-        }
-    } else {
-        hide_select_blits(-1, 1);
-    }
-    if (lbl_80344BB4 > 0) {
-        lbl_80344BB4 -= gClockStepTicks;
-        if (lbl_80344BB4 < 0) {
-            lbl_80344BB4 = 0;
-        }
-    }
-
-    padoff = 0;
-    xoff = 0;
-    poff = 0;
-    boff = 0;
-    moff = 0;
-    pl = (u8*)gPlayers;
-    for (i = 0; i < 4; i++, padoff += 60, poff += 13148, xoff += 4,
-        boff += 132, moff += 232, pl += 13148) {
-        s32 costume = *(s32*)(pl + offsetof(Player, class_id));
-        s32 st;
-        u8* menu;
-        u8* slot;
-        s32 act;
-
-        if (lbl_80344BB0 != 0) {
-            allIdle = 0;
-            continue;
-        }
-        if (lbl_80344BA8 != 0) {
-            continue;
-        }
-        st = *(s32*)(pl + offsetof(Player, state));
-        switch (st) {
-        case 2:
-            switch (*(u32*)(pl + offsetof(Player, motion_state))) {
-            case 0: /* top select menu */
-                *(s32*)(pl + offsetof(Player, motion_state_save)) = *(s32*)(pl + offsetof(Player, motion_state));
-                if (gControllerButtons & 4) {
-                    *(s32*)(pl + offsetof(Player, state)) = 3;
-                    strcpy((char*)(pl + offsetof(Player, save.name)), lbl_80347F40);
-                } else {
-                    slot = page + moff;
-                    act = *(s32*)(slot + (712 + offsetof(OptMenuLayout, active)));
-                    menu = slot + 712;
-                    if (act == 0) {
-                        setup_sel_menu(i, 0);
-                        if (vmu_directory_exists() >= 2 && saveExists() != 0) {
-                            u8* base = *(u8**)(menu + offsetof(OptMenuLayout, items));
-                            s32 k = 0;
-                            s32 off = k;
-                            s32 found = -1;
-                            for (;;) {
-                                u8* en = base + off;
-                                if (*(u32*)en == 0) {
-                                    break;
-                                }
-                                if (*(s32*)(en + offsetof(VmuMenuEntry, code)) == 1001) {
-                                    if (*(s32*)(en + offsetof(VmuMenuEntry, value)) >= 0) {
-                                        found = k;
-                                        break;
-                                    }
-                                }
-                                k++;
-                                off += 36;
-                            }
-                            if (found >= 0) {
-                                *(s32*)(menu + offsetof(OptMenuLayout, sel)) = found;
-                            }
-                        }
-                    }
-                    show_optmenu(menu);
-                    choice = do_optmenu(menu, 1);
-                    do_sel_menu_8008E4F4(i, 0);
-                    switch (choice) {
-                    case -1:
-                        remove_optmenu(menu);
-                        if ((lbl_80344824 & ~(1 << i)) != 0) {
-                            abort_player(i);
-                        } else {
-                            clear_player(i, 1);
-                            lbl_80344BA8 = 1;
-                        }
-                        break;
-                    case 1000:
-                        remove_optmenu(menu);
-                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
-                        *(s32*)(pl + offsetof(Player, motion_state)) = 3;
-                        AudioCursorSelect();
-                        break;
-                    case 1001:
-                        remove_optmenu(menu);
-                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
-                        *(s32*)(pl + offsetof(Player, motion_state)) = 5;
-                        AudioCursorSelect();
-                        break;
-                    }
-                }
-                break;
-            case 1: { /* load/save menu */
-                *(s32*)(pl + offsetof(Player, motion_state_save)) = *(s32*)(pl + offsetof(Player, motion_state));
-                slot = page + moff;
-                act = *(s32*)(slot + (712 + offsetof(OptMenuLayout, active)));
-                menu = slot + 712;
-                if (act == 0) {
-                    setup_sel_menu(i, 1);
-                    if (vmu_directory_exists() < 2 || saveExists() == 0) {
-                        u8* base = *(u8**)(menu + offsetof(OptMenuLayout, items));
-                        s32 k = 0;
-                        s32 off = k;
-                        s32 found = -1;
-                        for (;;) {
-                            u8* en = base + off;
-                            if (*(u32*)en == 0) {
-                                break;
-                            }
-                            if (*(s32*)(en + offsetof(VmuMenuEntry, code)) == 1005) {
-                                if (*(s32*)(en + offsetof(VmuMenuEntry, value)) >= 0) {
-                                    found = k;
-                                    break;
-                                }
-                            }
-                            k++;
-                            off += 36;
-                        }
-                        if (found >= 0) {
-                            *(s32*)(menu + offsetof(OptMenuLayout, sel)) = found;
-                        }
-                    }
-                    if (lbl_803448AC == 8 && lbl_803448A8 == 3) {
-                        s32 off2;
-                        off2 = 0;
-                        for (;;) {
-                            u8* en = *(u8**)(menu + offsetof(OptMenuLayout, items)) + off2;
-                            if (*(u32*)en == 0) {
-                                break;
-                            }
-                            if (*(s32*)(en + offsetof(VmuMenuEntry, code)) == 1003) {
-                                if (*(s32*)(en + offsetof(VmuMenuEntry, value)) >= 0) {
-                                    *(s32*)(en + offsetof(VmuMenuEntry, value)) = -1;
-                                }
-                            }
-                            off2 += 36;
-                        }
-                        off2 = 0;
-                        for (;;) {
-                            u8* en = *(u8**)(menu + offsetof(OptMenuLayout, items)) + off2;
-                            if (*(u32*)en == 0) {
-                                break;
-                            }
-                            if (*(s32*)(en + offsetof(VmuMenuEntry, code)) == 1001) {
-                                if (*(s32*)(en + offsetof(VmuMenuEntry, value)) >= 0) {
-                                    *(s32*)(en + offsetof(VmuMenuEntry, value)) = -1;
-                                }
-                            }
-                            off2 += 36;
-                        }
-                        off2 = 0;
-                        for (;;) {
-                            u8* en = *(u8**)(menu + offsetof(OptMenuLayout, items)) + off2;
-                            if (*(u32*)en == 0) {
-                                break;
-                            }
-                            if (*(s32*)(en + offsetof(VmuMenuEntry, code)) == 1004) {
-                                if (*(s32*)(en + offsetof(VmuMenuEntry, value)) >= 0) {
-                                    *(s32*)(en + offsetof(VmuMenuEntry, value)) = -1;
-                                }
-                            }
-                            off2 += 36;
-                        }
-                    }
-                }
-                show_optmenu(menu);
-                choice = do_optmenu(menu, 1);
-                do_sel_menu_8008E4F4(i, 1);
-                switch (choice) {
-                case 1005:
-                    AudioCursorSelect();
-                    remove_optmenu(menu);
-                    *(s32*)(pl + offsetof(Player, state)) = 3;
-                    break;
-                case 1002:
-                    remove_optmenu(menu);
-                    *(s32*)(pl + offsetof(Player, motion_state)) = 10;
-                    break;
-                case 1001:
-                    remove_optmenu(menu);
-                    if (*(s8*)(pl + offsetof(Player, save.name) +
-                              offsetof(P_SAVE_HEAD, saved)) != 0) {
-                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
-                    } else {
-                        *(s32*)(pl + offsetof(Player, sel_step)) = 0;
-                    }
-                    *(s32*)(pl + offsetof(Player, motion_state)) = 5;
-                    break;
-                case 1003: /* resume character */
-                    remove_optmenu(menu);
-                    if (set_hidden_player(pl) != 0) {
-                        s32 pi = *(s32*)pl;
-                        u8* b;
-                        init_player_change(pi, *(s32*)(pl + offsetof(Player, character)));
-                        b = blitbase + pi * 132;
-                        *(s32*)(b + 2 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 5;
-                        *(s32*)(b + 2 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                        mbBlitInit3414(*(void**)(blitbase + (pi * 132 + 24)),
-                                       0);
-                        MBBlitSetAlpha(*(void**)(blitbase + (pi * 132 + 24)),
-                                       0xFF);
-                        *(s32*)(b + 3 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 7;
-                        *(s32*)(b + 3 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                        *(s32*)(b + 6 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 1;
-                        *(s32*)(b + 6 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                        *(s32*)(b + 5 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 1;
-                        *(s32*)(b + 5 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                    } else {
-                        *(s32*)(pl + offsetof(Player, respawn_char)) =
-                            LimitSeltype(pl, *(s32*)(pl + offsetof(Player, character)), 0);
-                        *(s32*)(pl + offsetof(Player, motion_state)) = 4;
-                    }
-                    break;
-                case 1004: /* change character */
-                    remove_optmenu(menu);
-                    if (*(s8*)(pl + offsetof(Player, save.name) +
-                              offsetof(P_SAVE_HEAD, saved)) != 0) {
-                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
-                    } else {
-                        *(s32*)(pl + offsetof(Player, sel_step)) = 0;
-                    }
-                    *(s32*)(pl + offsetof(Player, motion_state)) = 2;
-                    break;
-                case -1:
-                    break;
-                }
-                break;
-            }
-            case 2: /* change-character confirm */
-                switch (*(s32*)(pl + offsetof(Player, sel_step))) {
-                case 0:
-                    slot = page + moff;
-                    act = *(s32*)(slot + (712 + offsetof(OptMenuLayout, active)));
-                    menu = slot + 712;
-                    if (act == 0) {
-                        setup_sel_menu(i, 15);
-                    }
-                    show_optmenu(menu);
-                    choice = do_optmenu(menu, 1);
-                    do_sel_menu_8008E4F4(i, 4);
-                    switch (choice) {
-                    case -1:
-                    case 1007:
-                        remove_optmenu(menu);
-                        *(s32*)(pl + offsetof(Player, motion_state)) = 1;
-                        break;
-                    case 1006:
-                        remove_optmenu(menu);
-                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
-                        break;
-                    }
-                    break;
-                case 1:
-                default:
-                    if ((lbl_80344824 & ~(1 << i)) != 0) {
-                        abort_player(i);
-                    } else {
-                        clear_player(i, 1);
-                        lbl_80344BA8 = 1;
-                    }
-                    break;
-                }
-                break;
-            case 5: /* pick a memory card (load) */
-                switch (*(s32*)(pl + offsetof(Player, sel_step))) {
-                case 0:
-                    slot = page + moff;
-                    act = *(s32*)(slot + (712 + offsetof(OptMenuLayout, active)));
-                    menu = slot + 712;
-                    if (act == 0) {
-                        setup_sel_menu(i, 15);
-                    }
-                    show_optmenu(menu);
-                    switch (do_optmenu(menu, 1)) {
-                    case -1:
-                    case 1007:
-                        remove_optmenu(menu);
-                        *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
-                        break;
-                    case 1006:
-                        remove_optmenu(menu);
-                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
-                        break;
-                    }
-                    do_sel_menu_8008E4F4(i, 5);
-                    break;
-                }
-                if (*(s32*)(pl + offsetof(Player, sel_step)) != 0) {
-                    slot = page + moff;
-                    act = *(s32*)(slot + (712 + offsetof(OptMenuLayout, active)));
-                    menu = slot + 712;
-                    if (act == 0) {
-                        setup_sel_menu(i, 5);
-                    }
-                    *(s32*)(menu + offsetof(OptMenuLayout, num_items)) = 0;
-                    show_optmenu(menu);
-                    choice = do_optmenu(menu, 1);
-                    if (vmu_directory_exists() <= 0) {
-                        choice = -1;
-                    }
-                    do_sel_menu_8008E4F4(i, 5);
-                    switch (choice) {
-                    case -1:
-                        remove_optmenu(menu);
-                        *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
-                        break;
-                    default:
-                    if (choice >= 1000) {
-                        s32 r;
-                        set_directory_refresh_flags(-1);
-                        remove_optmenu(menu);
-                        *(s32*)(pl + offsetof(Player, sel_card_chan)) = choice - 1000;
-                        *(s32*)(pl + offsetof(Player, sel_card_slot)) = 0;
-                        r = setup_file_entries(pl, 1);
-                        if (r == -1) {
-                            s32 busy;
-                            s32 qoff = 0;
-                            s32 n;
-                            for (n = 4; n != 0; n--, qoff += 13148) {
-                                u8* q = (u8*)gPlayers + qoff;
-                                if (((Player *)q)->state == 2 && pl != q &&
-                                    ((Player *)q)->sel_card_chan == *(s32*)(pl + offsetof(Player, sel_card_chan)) &&
-                                    ((Player *)q)->sel_card_slot == *(s32*)(pl + offsetof(Player, sel_card_slot))) {
-                                    switch (((Player *)q)->motion_state) {
-                                    case 6:
-                                    case 11:
-                                    case 12:
-                                        busy = 1;
-                                        goto got5;
-                                    }
-                                }
-                            }
-                            busy = 0;
-                            got5:;
-                            if (busy) {
-                                *(s32*)(pl + offsetof(Player, motion_state)) = 5;
-                            } else {
-                                *(s32*)(pl + offsetof(Player, motion_state)) = 6;
-                            }
-                            *(s32*)(pl + offsetof(Player, sel_step)) = 0;
-                        } else if (r <= 0) {
-                            *(s32*)(pl + offsetof(Player, motion_state)) = 7;
-                            *(s32*)(pl + offsetof(Player, sel_step)) = 1;
-                        } else {
-                            *(s32*)(pl + offsetof(Player, motion_state)) = 8;
-                        }
-                    }
-                        break;
-                    }
-                }
-                break;
-            case 7: /* "no files" notice */
-                do_sel_menu_8008E4F4(i, 7);
-                *(s32*)(pl + offsetof(Player, sel_step)) += gFrameTicks;
-                if (*(s32*)(pl + offsetof(Player, sel_step)) >= 0x78) {
-                    *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
-                    *(s32*)(pl + offsetof(Player, sel_step)) = 0;
-                }
-                break;
-            case 8: /* pick a save file (load) */
-                slot = page + moff;
-                act = *(s32*)(slot + (712 + offsetof(OptMenuLayout, active)));
-                menu = slot + 712;
-                if (act == 0) {
-                    setup_sel_menu(i, 8);
-                }
-                *(s32*)(menu + offsetof(OptMenuLayout, num_items)) = 0;
-                show_optmenu(menu);
-                choice = do_optmenu(menu, 1);
-                if (*(s32*)((u8*)&lbl_80344A14 + *(s32*)(pl + offsetof(Player, sel_card_chan)) * 4 +
-                            *(s32*)(pl + offsetof(Player, sel_card_slot)) * 4) != 1 ||
-                    *(s32*)((u8*)&lbl_80344A18 + *(s32*)(pl + offsetof(Player, sel_card_chan)) * 4 +
-                            *(s32*)(pl + offsetof(Player, sel_card_slot)) * 4) != 3) {
-                    choice = -1;
-                }
-                setup_file_entries(pl, 0);
-                do_sel_menu_8008E4F4(i, 8);
-                switch (choice) {
-                case -1:
-                    remove_optmenu(menu);
-                    *(s32*)(pl + offsetof(Player, motion_state)) = 5;
-                    break;
-                default:
-                    if (choice >= 1000 &&
-                        verify_vmu_file_ok(pl, choice - 1000) != 0) {
-                        remove_optmenu(menu);
-                        *(s32*)(pl + offsetof(Player, motion_state)) = 9;
-                        *(s32*)(pl + offsetof(Player, sel_save_file)) = choice - 1000;
-                        *(s32*)(pl + offsetof(Player, sel_file_cursor)) = choice - 1000;
-                        *(s32*)(pl + offsetof(Player, sel_step)) = 0;
-                    }
-                    break;
-                }
-                break;
-            case 9: { /* load-file progress */
-                s32 t = *(s32*)(pl + offsetof(Player, sel_step));
-                switch (t) {
-                case 0:
-                case 1:
-                case 2:
-                    if (fn_80055F68(0, 0) != 0) {
-                        *(s32*)(pl + offsetof(Player, sel_step)) += 1;
-                    }
-                    break;
-                case 3:
-                    if (PlayerLoadSaveFile(i, *(s32*)(pl + offsetof(Player, sel_save_file))) != 0) {
-                        *(s32*)(pl + offsetof(Player, sel_step)) += 1;
-                    } else {
-                        *(s32*)(pl + offsetof(Player, sel_step)) = -1;
-                    }
-                    break;
-                default:
-                if (t >= 0) {
-                    *(s32*)(pl + offsetof(Player, sel_step)) += gFrameTicks;
-                    if (*(s32*)(pl + offsetof(Player, sel_step)) >= 0x78) {
-                        if (set_hidden_player(pl) != 0) {
-                            s32 pi = *(s32*)pl;
-                            u8* b;
-                            init_player_change(pi, *(s32*)(pl + offsetof(Player, character)));
-                            b = blitbase + pi * 132;
-                            *(s32*)(b + 2 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 5;
-                            *(s32*)(b + 2 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                            mbBlitInit3414(
-                                *(void**)(blitbase + (pi * 132 + 24)), 0);
-                            MBBlitSetAlpha(
-                                *(void**)(blitbase + (pi * 132 + 24)), 0xFF);
-                            *(s32*)(b + 3 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 7;
-                            *(s32*)(b + 3 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                            *(s32*)(b + 6 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 1;
-                            *(s32*)(b + 6 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                            *(s32*)(b + 5 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 1;
-                            *(s32*)(b + 5 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                        } else {
-                            *(s32*)(pl + offsetof(Player, respawn_char)) =
-                                LimitSeltype(pl, *(s32*)(pl + offsetof(Player, character)), 0);
-                            *(s32*)(pl + offsetof(Player, motion_state)) = 4;
-                        }
-                        *(s32*)(pl + offsetof(Player, intower)) = 1;
-                        *(s32*)(pl + offsetof(Player, sel_step)) = -1;
-                    }
-                } else {
-                    *(s32*)(pl + offsetof(Player, sel_step)) -= gFrameTicks;
-                    if (*(s32*)(pl + offsetof(Player, sel_step)) <= -0x78) {
-                        *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
-                        *(s32*)(pl + offsetof(Player, sel_step)) = -1;
-                    }
-                }
-                    break;
-                }
-                do_sel_menu_8008E4F4(i, 9);
-                break;
-            }
-            case 10: /* pick a memory card (save) */
-                slot = page + moff;
-                act = *(s32*)(slot + (712 + offsetof(OptMenuLayout, active)));
-                menu = slot + 712;
-                if (act == 0) {
-                    setup_sel_menu(i, 10);
-                }
-                *(s32*)(menu + offsetof(OptMenuLayout, num_items)) = 0;
-                show_optmenu(menu);
-                choice = do_optmenu(menu, 1);
-                if (vmu_directory_exists() <= 0) {
-                    choice = -1;
-                }
-                do_sel_menu_8008E4F4(i, 10);
-                switch (choice) {
-                case -1:
-                    remove_optmenu(menu);
-                    *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
-                    break;
-                default:
-                if (choice >= 1000) {
-                    s32 r;
-                    set_directory_refresh_flags(-1);
-                    remove_optmenu(menu);
-                    *(s32*)(pl + offsetof(Player, sel_card_chan)) = choice - 1000;
-                    *(s32*)(pl + offsetof(Player, sel_card_slot)) = 0;
-                    r = setup_file_entries(pl, 1);
-                    if (r == -2) {
-                        remove_optmenu(menu);
-                        *(s32*)(pl + offsetof(Player, motion_state)) = 10;
-                    } else if (r == -1) {
-                        s32 busy;
-                        s32 qoff = 0;
-                        s32 n;
-                        for (n = 4; n != 0; n--, qoff += 13148) {
-                            u8* q = (u8*)gPlayers + qoff;
-                            if (((Player *)q)->state == 2 && pl != q &&
-                                ((Player *)q)->sel_card_chan == *(s32*)(pl + offsetof(Player, sel_card_chan)) &&
-                                ((Player *)q)->sel_card_slot == *(s32*)(pl + offsetof(Player, sel_card_slot))) {
-                                switch (((Player *)q)->motion_state) {
-                                case 6:
-                                case 11:
-                                case 12:
-                                    busy = 1;
-                                    goto got6;
-                                }
-                            }
-                        }
-                        busy = 0;
-                        got6:;
-                        if (busy) {
-                            *(s32*)(pl + offsetof(Player, motion_state)) = 10;
-                        } else {
-                            *(s32*)(pl + offsetof(Player, motion_state)) = 11;
-                        }
-                        *(s32*)(pl + offsetof(Player, sel_step)) = 0;
-                    } else if (r == 0) {
-                        s32 busy;
-                        s32 qoff = 0;
-                        s32 n;
-                        for (n = 4; n != 0; n--, qoff += 13148) {
-                            u8* q = (u8*)gPlayers + qoff;
-                            if (((Player *)q)->state == 2 && pl != q &&
-                                ((Player *)q)->sel_card_chan == *(s32*)(pl + offsetof(Player, sel_card_chan)) &&
-                                ((Player *)q)->sel_card_slot == *(s32*)(pl + offsetof(Player, sel_card_slot))) {
-                                switch (((Player *)q)->motion_state) {
-                                case 6:
-                                case 11:
-                                case 12:
-                                    busy = 1;
-                                    goto got10a;
-                                }
-                            }
-                        }
-                        busy = 0;
-                        got10a:;
-                        if (busy) {
-                            *(s32*)(pl + offsetof(Player, motion_state)) = 10;
-                        } else {
-                            *(s32*)(pl + offsetof(Player, motion_state)) = 12;
-                        }
-                        *(s32*)(pl + offsetof(Player, sel_step)) = 0;
-                    } else {
-                        *(s32*)(pl + offsetof(Player, motion_state)) = 13;
-                    }
-                }
-                    break;
-                }
-                break;
-            case 6:  /* mount / create-file confirm + progress */
-            case 11:
-            case 12: {
-                s32 t = *(s32*)(pl + offsetof(Player, sel_step));
-                switch (t) {
-                case 0:
-                    slot = page + moff;
-                    act = *(s32*)(slot + (712 + offsetof(OptMenuLayout, active)));
-                    menu = slot + 712;
-                    if (act == 0) {
-                        setup_sel_menu(i, 15);
-                    }
-                    show_optmenu(menu);
-                    choice = do_optmenu(menu, 1);
-                    if (*(s32*)((u8*)&lbl_80344A14 +
-                                *(s32*)(pl + offsetof(Player, sel_card_chan)) * 4 +
-                                *(s32*)(pl + offsetof(Player, sel_card_slot)) * 4) != 1) {
-                        choice = -1;
-                    }
-                    if (setup_file_entries(pl, 1) > 0) {
-                        choice = -1;
-                    }
-                    {
-                        s32 busy;
-                        s32 qoff = 0;
-                        s32 n;
-                        for (n = 4; n != 0; n--, qoff += 13148) {
-                            u8* q = (u8*)gPlayers + qoff;
-                            if (((Player *)q)->state == 2 && pl != q &&
-                                ((Player *)q)->sel_card_chan == *(s32*)(pl + offsetof(Player, sel_card_chan)) &&
-                                ((Player *)q)->sel_card_slot == *(s32*)(pl + offsetof(Player, sel_card_slot))) {
-                                switch (((Player *)q)->motion_state) {
-                                case 6:
-                                case 11:
-                                case 12:
-                                    busy = 1;
-                                    goto got6b;
-                                }
-                            }
-                        }
-                        busy = 0;
-                        got6b:;
-                        if (busy) {
-                            choice = -1;
-                        }
-                    }
-                    switch (choice) {
-                    case -1:
-                    case 1007:
-                        remove_optmenu(menu);
-                        if (*(s32*)(pl + offsetof(Player, motion_state)) == 6) {
-                            *(s32*)(pl + offsetof(Player, motion_state)) = 5;
-                            *(s32*)(pl + offsetof(Player, sel_step)) = 1;
-                        } else {
-                            *(s32*)(pl + offsetof(Player, motion_state)) = 10;
-                        }
-                        break;
-                    case 1006:
-                        remove_optmenu(menu);
-                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
-                        break;
-                    }
-                    break;
-                case 1:
-                case 2:
-                    if (fn_80055F68(0, 0) != 0) {
-                        *(s32*)(pl + offsetof(Player, sel_step)) += 1;
-                    }
-                    break;
-                case 3: {
-                    s32 ok;
-                    if (*(s32*)(pl + offsetof(Player, motion_state)) == 6) {
-                        ok = saveMount(*(s32*)(pl + offsetof(Player, sel_card_chan)),
-                                       *(s32*)(pl + offsetof(Player, sel_card_slot)), 1);
-                        if (ok < 0) {
-                            ok = 0;
-                        }
-                    } else {
-                        if (*(s32*)(pl + offsetof(Player, motion_state)) == 12 &&
-                            saveGetFreeBytes(*(s32*)(pl + offsetof(Player, sel_card_chan)),
-                                             *(s32*)(pl + offsetof(Player, sel_card_slot))) <
-                                lbl_80344BB8) {
-                            *(s32*)(pl + offsetof(Player, sel_step)) = 1000;
-                            goto serve6;
-                        }
-                        ok = MemCardCreateGaunt(*(s32*)(pl + offsetof(Player, sel_card_chan)),
-                                                *(s32*)(pl + offsetof(Player, sel_card_slot)));
-                    }
-                    if (ok != 0) {
-                        *(s32*)(pl + offsetof(Player, sel_step)) += 1;
-                    } else {
-                        *(s32*)(pl + offsetof(Player, sel_step)) = -1;
-                    }
-                    break;
-                }
-                default:
-                    if (t >= 1000) {
-                        *(s32*)(pl + offsetof(Player, sel_step)) += gFrameTicks;
-                        if (*(s32*)(pl + offsetof(Player, sel_step)) >= 0x460) {
-                            *(s32*)(pl + offsetof(Player, sel_step)) = 0;
-                            *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
-                        }
-                    } else if (t >= 0) {
-                        *(s32*)(pl + offsetof(Player, sel_step)) += gFrameTicks;
-                        if (*(s32*)(pl + offsetof(Player, sel_step)) >= 0x78) {
-                            if (*(s32*)(pl + offsetof(Player, motion_state)) == 6) {
-                                *(s32*)(pl + offsetof(Player, motion_state)) = 5;
-                                *(s32*)(pl + offsetof(Player, sel_step)) = 1;
-                            } else {
-                                *(s32*)(pl + offsetof(Player, motion_state)) = 13;
-                                setup_file_entries(pl, 1);
-                                *(s32*)(pl + offsetof(Player, sel_step)) = 0;
-                            }
-                        }
-                    } else {
-                        *(s32*)(pl + offsetof(Player, sel_step)) -= gFrameTicks;
-                        if (*(s32*)(pl + offsetof(Player, sel_step)) <= -0x78) {
-                            *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
-                            *(s32*)(pl + offsetof(Player, sel_step)) = 0;
-                        }
-                    }
-                    break;
-                }
-            serve6:
-                if (*(s32*)(pl + offsetof(Player, motion_state)) == 11) {
-                    do_sel_menu_8008E4F4(i, 11);
-                } else if (*(s32*)(pl + offsetof(Player, motion_state)) == 6) {
-                    do_sel_menu_8008E4F4(i, 6);
-                } else {
-                    do_sel_menu_8008E4F4(i, 12);
-                }
-                break;
-            }
-            case 13: /* pick a save slot (save target) */
-                slot = page + moff;
-                act = *(s32*)(slot + (712 + offsetof(OptMenuLayout, active)));
-                menu = slot + 712;
-                if (act == 0) {
-                    setup_sel_menu(i, 13);
-                }
-                show_optmenu(menu);
-                setup_file_entries(pl, 1);
-                choice = do_optmenu(menu, 1);
-                if (vmu_directory_exists() <= 0) {
-                    choice = -1;
-                }
-                do_sel_menu_8008E4F4(i, 13);
-                switch (choice) {
-                case -1:
-                    remove_optmenu(menu);
-                    *(s32*)(pl + offsetof(Player, motion_state)) = 10;
-                    break;
-                default:
-                    if (choice >= 1000 && lbl_80344BB4 == 0) {
-                        remove_optmenu(menu);
-                        *(s32*)(pl + offsetof(Player, motion_state)) = 14;
-                        *(s32*)(pl + offsetof(Player, sel_save_file)) = choice - 1000;
-                        *(s32*)(pl + offsetof(Player, sel_file_cursor)) = choice - 1000;
-                        *(s32*)(pl + offsetof(Player, sel_step)) = 0;
-                        lbl_80344BB4 = 0x1E;
-                    }
-                    break;
-                }
-                break;
-            case 14: { /* write-file progress */
-                s32 t = *(s32*)(pl + offsetof(Player, sel_step));
-                switch (t) {
-                case 0:
-                    if (*(s32*)(lbl_80274578 + *(s32*)(pl + offsetof(Player, sel_card_chan)) * 132 +
-                                *(s32*)(pl + offsetof(Player, sel_card_slot)) * 132 +
-                                *(s32*)(pl + offsetof(Player, sel_save_file)) * 16) < 0) {
-                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
-                    } else {
-                        slot = page + moff;
-                        act = *(s32*)(slot + (712 + offsetof(OptMenuLayout, active)));
-                        menu = slot + 712;
-                        if (act == 0) {
-                            setup_sel_menu(i, 15);
-                        }
-                        show_optmenu(menu);
-                        switch (do_optmenu(menu, 1)) {
-                        case -1:
-                        case 1007:
-                            remove_optmenu(menu);
-                            *(s32*)(pl + offsetof(Player, motion_state)) = 13;
-                            *(s32*)(pl + offsetof(Player, sel_file_cursor)) = -1;
-                            break;
-                        case 1006:
-                            remove_optmenu(menu);
-                            *(s32*)(pl + offsetof(Player, sel_step)) = 1;
-                            break;
-                        }
-                    }
-                    break;
-                case 1:
-                case 2:
-                    if (fn_80055F68(0, 0) != 0) {
-                        *(s32*)(pl + offsetof(Player, sel_step)) += 1;
-                    }
-                    break;
-                case 3:
-                    if (PlayerWriteSaveFile(i, *(s32*)(pl + offsetof(Player, sel_save_file))) != 0) {
-                        *(s32*)(pl + offsetof(Player, sel_step)) += 1;
-                        add_vmu_file(*(s32*)(pl + offsetof(Player, sel_card_chan)),
-                                     *(s32*)(pl + offsetof(Player, sel_card_slot)),
-                                     *(s32*)(pl + offsetof(Player, sel_save_file)),
-                                     (char*)(pl + offsetof(Player, save.name)),
-                                     *(u16*)(pl + 0xA8E), *(s32*)(pl + offsetof(Player, character)));
-                    } else {
-                        *(s32*)(pl + offsetof(Player, sel_step)) = -1;
-                    }
-                    break;
-                default:
-                    if (t >= 0) {
-                        *(s32*)(pl + offsetof(Player, sel_step)) += gFrameTicks;
-                        if (*(s32*)(pl + offsetof(Player, sel_step)) >= 0x78) {
-                            *(s32*)(pl + offsetof(Player, sel_step)) = 0;
-                            *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
-                            setup_sel_menu(i, *(s32*)(pl + offsetof(Player, motion_state)));
-                            slot = page + moff;
-                            {
-                                u8* base = *(u8**)(slot + (712 + offsetof(OptMenuLayout, items)));
-                                s32 k = 0;
-                                s32 off = k;
-                                s32 found = -1;
-
-                                menu = slot + 712;
-                                for (;;) {
-                                    u8* en = base + off;
-                                    if (*(u32*)en == 0) {
-                                        break;
-                                    }
-                                    if (*(s32*)(en + offsetof(VmuMenuEntry, code)) == 1005) {
-                                        if (*(s32*)(en + offsetof(VmuMenuEntry, value)) >= 0) {
-                                            found = k;
-                                            break;
-                                        }
-                                    }
-                                    k++;
-                                    off += 36;
-                                }
-                                if (found >= 0) {
-                                    *(s32*)(menu + offsetof(OptMenuLayout, sel)) = found;
-                                }
-                            }
-                        }
-                    } else {
-                        *(s32*)(pl + offsetof(Player, sel_step)) -= gFrameTicks;
-                        if (*(s32*)(pl + offsetof(Player, sel_step)) <= -0x78) {
-                            *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
-                            *(s32*)(pl + offsetof(Player, sel_step)) = 0;
-                        }
-                    }
-                    break;
-                }
-            serve14:
-                do_sel_menu_8008E4F4(i, 14);
-                break;
-            }
-            case 3: /* name entry */
-                menu = page + moff + 712;
-                switch (*(s32*)(pl + offsetof(Player, sel_step))) {
-                case 0:
-                case 1:
-                    InitGetName(i);
-                    *(s32*)(pl + offsetof(Player, sel_step)) = 2;
-                    break;
-                }
-                if (DoGetName(i) != 0) {
-                    if (set_hidden_player(pl) != 0) {
-                        s32 pi = *(s32*)pl;
-                        u8* b;
-                        init_player_change(pi, *(s32*)(pl + offsetof(Player, character)));
-                        b = blitbase + pi * 132;
-                        *(s32*)(b + 2 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 5;
-                        *(s32*)(b + 2 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                        mbBlitInit3414(*(void**)(blitbase + (pi * 132 + 24)),
-                                       0);
-                        MBBlitSetAlpha(*(void**)(blitbase + (pi * 132 + 24)),
-                                       0xFF);
-                        *(s32*)(b + 3 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 7;
-                        *(s32*)(b + 3 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                        *(s32*)(b + 6 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 1;
-                        *(s32*)(b + 6 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                        *(s32*)(b + 5 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 1;
-                        *(s32*)(b + 5 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                    } else {
-                        *(s32*)(pl + offsetof(Player, respawn_char)) =
-                            LimitSeltype(pl, *(s32*)(pl + offsetof(Player, character)), 0);
-                        *(s32*)(pl + offsetof(Player, motion_state)) = 4;
-                    }
-                    ((Player*)pl)->save_backup = ((Player*)pl)->save;
-                }
-                choice = do_optmenu(menu, 0);
-                do_sel_menu_8008E4F4(i, 2);
-                switch (choice) {
-                case -1:
-                    *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
-                    break;
-                }
-                break;
-            case 4: { /* class / costume pick */
-                s32 sel = *(s32*)(pl + offsetof(Player, respawn_char));
-                s32 moved = 0;
-                s32 step = 0;
-                s32 known;
-                char* texname;
-
-                menu = page + moff + 712;
-                choice = do_optmenu(menu, 0);
-                do_sel_menu_8008E4F4(i, 3);
-                switch (choice) {
-                case 7:
-                    costume++;
-                    if (costume >= 4) {
-                        costume = 0;
-                    }
-                    moved = 1;
-                    break;
-                case 8:
-                    costume--;
-                    if (costume < 0) {
-                        costume = 3;
-                    }
-                    moved = 1;
-                    break;
-                case 3:
-                    step = -1;
-                    moved = 1;
-                    break;
-                case 4:
-                    step = 1;
-                    moved = 1;
-                    break;
-                case -1:
-                    *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
-                    if (*(s32*)(pl + offsetof(Player, motion_state)) == 0) {
-                        new_player(i);
-                    }
-                    mbBlitInit3414(*(void**)((blitbase + boff) + 3 * sizeof(BlitEntry) + offsetof(BlitEntry, handle)), 1);
-                    break;
-                }
-                sel += step;
-                if (!(moved == 0 && sel == *(s32*)(pl + offsetof(Player, respawn_char)) &&
-                      *(s32*)(pl + offsetof(Player, prev_state)) == 2)) {
-                    *(s32*)(pl + offsetof(Player, prev_state)) = 2;
-                    sel = LimitSeltype(pl, sel, step);
-                    if (sel != 16) {
-                        LoadPlyrData(i, sel, 0);
-                    }
-                    if (moved != 0 || sel != *(s32*)(pl + offsetof(Player, respawn_char))) {
-                        if (*(s32*)(pl + offsetof(Player, respawn_char)) < 8) {
-                            known = 1;
-                        } else if (*(u16*)(pl + offsetof(Player, save.name) +
-                                           offsetof(P_SAVE_HEAD, class_unlock)) &
-                                   (1 << (*(s32*)(pl + offsetof(Player, respawn_char)) - 8))) {
-                            known = 1;
-                        } else {
-                            known = 0;
-                        }
-                        if (known) {
-                            texname = lbl_80120104[costume];
-                        } else {
-                            texname = lbl_80347F44;
-                        }
-                        AudioCursorChar();
-                        if (*(s32*)(pl + offsetof(Player, respawn_char)) == 16) {
-                            setup_tex(i, 4, 0, 0, lbl_80347F4C);
-                        } else {
-                            setup_tex(i, 4, 0, 0, pool + 156,
-                                      lbl_801200B0[*(s32*)(pl + offsetof(Player, respawn_char))],
-                                      texname);
-                        }
-                        *(s32*)((blitbase + boff) + 4 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 2;
-                        *(s32*)((blitbase + boff) + 4 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                        if (serve_blits(i) != 0) {
-                            servedMask |= 1 << i;
-                        }
-                    }
-                    *(s32*)(pl + offsetof(Player, respawn_char)) = sel;
-                    *(s32*)(pl + offsetof(Player, class_id)) = costume;
-                }
-                if (new_menu_accept(i, 0) != 0) {
-                    if (*(s32*)(pl + offsetof(Player, respawn_char)) < 8) {
-                        known = 1;
-                    } else if (*(u16*)(pl + offsetof(Player, save.name) +
-                                       offsetof(P_SAVE_HEAD, class_unlock)) &
-                               (1 << (*(s32*)(pl + offsetof(Player, respawn_char)) - 8))) {
-                        known = 1;
-                    } else {
-                        known = 0;
-                    }
-                    if (known) {
-                        AudioCursorSelect();
-                        if (*(s32*)(pl + offsetof(Player, intower)) != 0) {
-                            s32 wflag = 1;
-                            change_player(i, *(s32*)(pl + offsetof(Player, respawn_char)));
-                            *(s32*)(pl + offsetof(Player, intower)) = 1;
-                            *(s32*)(pl + offsetof(Player, motion_state)) = 1;
-                            setup_sel_menu(i, *(s32*)(pl + offsetof(Player, motion_state)));
-                            {
-                                u8* base = *(u8**)(menu + offsetof(OptMenuLayout, items));
-                                s32 k = 0;
-                                s32 off = k;
-                                s32 found = -1;
-                                for (;;) {
-                                    u8* en = base + off;
-                                    if (*(u32*)en == 0) {
-                                        break;
-                                    }
-                                    if (*(s32*)(en + offsetof(VmuMenuEntry, code)) == 1005) {
-                                        if (*(s32*)(en + offsetof(VmuMenuEntry, value)) >= 0) {
-                                            found = k;
-                                            break;
-                                        }
-                                    }
-                                    k++;
-                                    off += 36;
-                                }
-                                if (found >= 0) {
-                                    *(s32*)(menu + offsetof(OptMenuLayout, sel)) = found;
-                                }
-                            }
-                            setup_tex(i, 2, 0, 0, pool + 168,
-                                      lbl_801200B0[*(s32*)(pl + offsetof(Player, respawn_char)) & 7]);
-                            mbBlitProject(*(void**)((blitbase + boff) + 2 * sizeof(BlitEntry) + offsetof(BlitEntry, handle)), -1, 320);
-                            if (*(s32*)(pl + offsetof(Player, respawn_char)) == 16 ||
-                                *(u32*)(pl + offsetof(Player, hidden_code)) != 0) {
-                                wflag = 0;
-                            }
-                            if (*(s32*)(pl + offsetof(Player, exp)) == 0) {
-                                AudioWelcomeBack(i, wflag);
-                            } else {
-                                AudioWelcome(i, wflag);
-                            }
-                        } else {
-                            s32 picked = *(s32*)(pl + offsetof(Player, respawn_char));
-                            u8* p2 = (u8*)gPlayers + poff;
-                            s32 saved;
-                            s32 wflag;
-                            ((Player *)p2)->state = 3;
-                            ((Player *)p2)->exit_dest = other_players_next_level(i);
-                            saved = *(s32*)(p2 + offsetof(Player, hidden_code));
-                            change_player(i, picked);
-                            *(s32*)(p2 + offsetof(Player, hidden_code)) = saved;
-                            setup_tex(i, 2, 0, 0, pool + 168,
-                                      lbl_801200B0[picked & 7]);
-                            mbBlitProject(*(void**)((blitbase + boff) + 2 * sizeof(BlitEntry) + offsetof(BlitEntry, handle)),
-                                          -1, 320);
-                            if (*(u32*)(p2 + offsetof(Player, hidden_code)) != 0) {
-                                wflag = 0;
-                            } else {
-                                wflag = 1;
-                            }
-                            if (((Player *)p2)->exp == 0) {
-                                AudioWelcomeBack(i, wflag);
-                            } else {
-                                AudioWelcome(i, wflag);
-                            }
-                        }
-                        *(s32*)((blitbase + boff) + 2 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 5;
-                        *(s32*)((blitbase + boff) + 2 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                        mbBlitInit3414(*(void**)((blitbase + boff) + 2 * sizeof(BlitEntry) + offsetof(BlitEntry, handle)), 0);
-                        MBBlitSetAlpha(*(void**)((blitbase + boff) + 2 * sizeof(BlitEntry) + offsetof(BlitEntry, handle)), 0xFF);
-                        *(s32*)((blitbase + boff) + 3 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 7;
-                        *(s32*)((blitbase + boff) + 3 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                        *(s32*)((blitbase + boff) + 6 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 1;
-                        *(s32*)((blitbase + boff) + 6 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                        *(s32*)((blitbase + boff) + 5 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 1;
-                        *(s32*)((blitbase + boff) + 5 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-                    } else {
-                        AudioBuzzer();
-                    }
-                }
-                break;
-            }
-
-            }
-
-            if (*(s32*)(pl + offsetof(Player, state)) == 2) {
-                update_class_spec(i);
-                update_class_attr(i);
-            }
-            break;
-        case 3: /* character locked in */
-            if (allIdle == 0 && !(servedMask & (1 << i))) {
-                s32 nx = -(*(s32*)(page + xoff) + 64);
-                DrawTextKeepScale(1.2f, nx, 0x8E, 0, 0xFFFFFF,
-                                  pool + 180);
-                DrawTextKeepScale(1.2f, nx, 0x9A, 0, 0xFFFFFF,
-                                  pool + 192);
-                DrawTextKeepScale(1.2f, nx, 0xA6, 0, 0xFFFFFF,
-                                  pool + 208);
-                DrawTextKeepScale(1.2f, nx, 0xB2, 0, 0xFFFFFF,
-                                  pool + 220);
-                if (((PLAYERCONTROL*)((u8*)PlayerControl + padoff))->edges & 0x40000) {
-                    *(s32*)(pl + offsetof(Player, state)) = 2;
-                    *(s32*)(pl + offsetof(Player, motion_state)) = 1;
-                    *(s32*)(pl + offsetof(Player, motion_state_save)) = 1;
-                }
-            }
-            ch = *(s32*)(pl + offsetof(Player, character));
-            if (ch == 2 &&
-                *(char**)(pl + offsetof(Player, hidden_code)) == player_sumner_desc) {
-                setup_tex(i, 8, 0, 0, pool + 232);
-            } else {
-                setup_tex(i, 8, 0, 0, lbl_80347F58, lbl_801200B0[ch]);
-            }
-            break;
-        case 1:
-            break;
-        default:
-            *(s32*)((blitbase + boff) + 2 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 1;
-            *(s32*)((blitbase + boff) + 2 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-            break;
-        }
-    }
-
-    if (gGameMode == MG_PLAYER_SELECT) {
-        s32 r = ShowLoading();
-        if (r == 0) {
-            if (allIdle != 0 || lbl_80344BA8 != 0) {
-                DrawGlowText(1.0f, -0x100, 0xEA, pool + 144);
-                WritePlayerInfo(-1);
-            }
-            allIdle = 0;
-        } else if (lbl_803448AC == 8 && lbl_803448A8 == 3) {
-            if (allIdle != 0 || lbl_80344BA8 != 0) {
-                EndTower();
-                for (i = 0; i < 4; i++) {
-                    abort_player(i);
-                }
-                init_attract_mode(0x8000);
-                lbl_803445DC = 0;
-                return 0;
-            }
-        } else if (lbl_80344BA8 != 0) {
-            lbl_803445DC = 0;
-            init_titlescreen();
-        }
-    }
-    if (allIdle != 0) {
-        lbl_80344BAC++;
-    } else {
-        lbl_80344BAC = 0;
-    }
-    if (lbl_80344BAC > 8) {
-        lbl_803445DC = 0;
-        return 1;
-    }
-    return 0;
-}
-#pragma dont_inline off
 
 extern s32 lbl_80343DDC;
 extern f32 lbl_80343DE0;
@@ -1653,851 +446,7 @@ extern void* lbl_80344E48;
 extern s32 saveGetFreeBytes(s32 chan, s32 handle);
 static s32 sel_set_choice(s32 player, s32 mode);
 
-#pragma opt_propagation off
-static void do_sel_menu_8008E4F4(s32 player, u32 mode)
-{
-    s32* xp;
-    u8* tbl;
-    s32 lh;
-    s32 sz;
-    s32 sz2;
-    s32 font;
-    s32 showBack;
-    char* pool;
-    s32 showSel;
-    s32 x;
-    f32 scale;
-    u8* pl;
-    f32 scale0;
-    char buf[32];
-
-    scale0 = lbl_80343DE0;
-    tbl = lbl_80121688;
-    xp = (s32*)(tbl + (player << 2));
-    pool = lbl_801143F8;
-    pl = (u8*)gPlayers + player * 13148;
-    scale = scale0;
-    lh = lbl_80343DDC;
-    font = lbl_80344BC4;
-    showSel = 1;
-    showBack = 0;
-    x = *xp;
-    sz = (s32)(16.0f * scale0);
-    sz2 = (s32)(16.0f * scale0);
-
-    switch (mode) {
-    case 0:
-        showBack = 1;
-        /* fall through */
-    case 1:
-        sel_set_choice(player, mode);
-        break;
-    case 2: {
-        s32 nx = -(x + 64);
-        s32 bx;
-        s32 x2;
-        s32 tx;
-        s32 y2;
-        DrawTextKeepScale(0.8f, nx, 64, 6, 0xFFFFFF, lbl_80347F68);
-        DrawTextKeepScale(0.8f, nx, 90, 6, 0xFFFFFF, lbl_80347F70);
-        DrawTextKeepScale(0.8f, nx, 116, 6, 0xFFFFFF,
-                          lbl_80347F78);
-        bx = *xp + sz;
-        bx += 10;
-        y2 = lbl_80343DE4;
-        lh = 20;
-        x2 = bx - sz;
-        MBNewTempBlit(lbl_80344E30, x2, y2, sz, sz2);
-        MBNewTempBlit(lbl_80344E2C, bx, y2, sz, sz2);
-        tx = sz + 8;
-        tx = bx + tx;
-        DrawTextKeepScale(scale, tx, y2 + 4, font, 0xFFFFFF, lbl_80347F1C);
-        MBNewTempBlit(lbl_80344E38, x2, y2 + 20, sz, sz2);
-        MBNewTempBlit(lbl_80344E34, bx, y2 + 20, sz, sz2);
-        DrawTextKeepScale(scale, tx, y2 + 24, font, 0xFFFFFF,
-                          lbl_80347F80);
-        MBNewTempBlit(lbl_80344E48, bx, y2 + 40, sz, sz2);
-        DrawTextKeepScale(scale, tx, y2 + 44, font, 0xFFFFFF,
-                          lbl_80347F88);
-        MBNewTempBlit(lbl_80344E44, bx, y2 + 60, sz, sz2);
-        DrawTextKeepScale(scale, tx, y2 + 64, font, 0xFFFFFF,
-                          lbl_80347F90);
-        showSel = 0;
-        break;
-    }
-    case 3: {
-        s32 bx = x + sz;
-        s32 by = lbl_80343DE4 + 52;
-        s32 t;
-        bx += 10;
-        lh = 20;
-        MBNewTempBlit(lbl_80344E38, bx - sz, by, sz, sz2);
-        MBNewTempBlit(lbl_80344E34, bx, by, sz, sz2);
-        DrawTextKeepScale(scale, bx + (sz + 8), by + 4, font,
-                          0xFFFFFF, lbl_80347F1C);
-        if (*(s32*)(pl + offsetof(Player, respawn_char)) < 8) {
-            t = 1;
-        } else {
-            t = 1;
-            switch (*(u16*)(pl + offsetof(Player, save.name) + offsetof(P_SAVE_HEAD, class_unlock)) & (t << (*(s32*)(pl + offsetof(Player, respawn_char)) - 8))) {
-            case 0:
-                t = 0;
-                break;
-            default:
-                break;
-            }
-        }
-        if (t != 0) {
-            showSel = 1;
-        } else {
-            showSel = 0;
-        }
-        break;
-    }
-    case 5:
-        if (*(s32*)(pl + offsetof(Player, sel_step)) == 0) {
-            u8* row = tbl + player * 232;
-            s32 y = lbl_80343DE8 + *(s32*)(row + 712 + offsetof(OptMenuLayout, y)) - lh * 6;
-            s32 nx = -(x + 64);
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347F98);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 220);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 244);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 256);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 220);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FA0);
-            break;
-        }
-        /* fall through */
-    case 10: {
-        u8* row = tbl + player * 232;
-        s32 y = lbl_80343DE8 + *(s32*)(row + 712 + offsetof(OptMenuLayout, y)) - lh * 3;
-        s32 nx = -(x + 64);
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FA8);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FAC);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FB4);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 268);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 280);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 292);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 304);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FBC);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 320);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FC0);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 336);
-        showBack = 1;
-        break;
-    }
-    case 7: {
-        s32 y = lbl_80343DD8;
-        s32 nx = -(x + 64);
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 348);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 360);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FAC);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FC8);
-        break;
-    }
-    case 8: {
-        u8* row = tbl + player * 232;
-        s32 y = lbl_80343DE8 + *(s32*)(row + 712 + offsetof(OptMenuLayout, y)) - lh * 2;
-        s32 nx = -(x + 64);
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 376);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 388);
-        showBack = 1;
-        break;
-    }
-    case 13: {
-        u8* row = tbl + player * 232;
-        s32 y = lbl_80343DE8 + *(s32*)(row + 712 + offsetof(OptMenuLayout, y)) - lh * 3;
-        s32 nx = -(x + 64);
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 376);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 404);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 416);
-        showBack = 1;
-        break;
-    }
-    case 6: {
-        s32 st = *(s32*)(pl + offsetof(Player, sel_step));
-        s32 y = lbl_80343DD8 - lh * 5;
-        s32 nx;
-        if (st == 0) goto fmt_none;
-        if (st < 0) goto fmt_result;
-        if (st >= 4) goto fmt_result;
-        goto fmt_prog;
-fmt_none:
-        nx = -(x + 64);
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 428);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FAC);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FC8);
-        y += lh;
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 440);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FD0);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 452);
-        break;
-fmt_prog:
-        nx = -(x + 64);
-        y = lbl_80343DD8;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 464);
-        y += lh;
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 304);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 480);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FD8);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FC0);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 492);
-        showSel = 0;
-        break;
-fmt_result:
-        if (st >= 0) {
-            nx = -(x + 64);
-            y = lbl_80343DD8;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FE0);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 508);
-        } else {
-            nx = -(x + 64);
-            y = lbl_80343DD8;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FE0);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FE8);
-        }
-        showSel = 0;
-        break;
-    }
-    case 11:
-    case 12: {
-        s32 st = *(s32*)(pl + offsetof(Player, sel_step));
-        s32 y = lbl_80343DD8 - lh * 5;
-        s32 nx;
-        s32 fr;
-        if (st == 0) goto cr_none;
-        if (st < 0) goto cr_result;
-        if (st >= 4) goto cr_result;
-        goto cr_prog;
-cr_none:
-        if ((s32)mode == 11) {
-            nx = -(x + 64);
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 428);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FAC);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FC8);
-            y += lh;
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 520);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FB4);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 536);
-            y += lh;
-            sprintf(buf, pool + 548, lbl_80344BB8 / 8192);
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, buf);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 560);
-        } else {
-            nx = -(x + 64);
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 348);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 360);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FAC);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FC8);
-            y += lh;
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FF0);
-            y += lh;
-            sprintf(buf, pool + 548, lbl_80344BB8 / 8192);
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, buf);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 560);
-            y += lh;
-            y += lh;
-            fr = saveGetFreeBytes(*(s32*)(pl + offsetof(Player, sel_card_chan)),
-                                  *(s32*)(pl + offsetof(Player, sel_card_slot)));
-            sprintf(buf, pool + 572, fr / 8192);
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, buf);
-        }
-        break;
-cr_prog:
-        nx = -(x + 64);
-        y = lbl_80343DD8;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 588);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 600);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 612);
-        y += lh;
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 304);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 480);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FD8);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FC0);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 492);
-        showSel = 0;
-        break;
-cr_result:
-        if (st < 1000) goto cr_chk2;
-        nx = -(x + 64);
-        y = lbl_80343DD8;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 628);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 644);
-        goto cr_done;
-cr_chk2:
-        if (st < 0) goto cr_fail;
-        nx = -(x + 64);
-        y = lbl_80343DD8;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 656);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 668);
-        goto cr_done;
-cr_fail:
-        nx = -(x + 64);
-        y = lbl_80343DD8;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FF0);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 656);
-        y += lh;
-        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FE8);
-cr_done:
-        showSel = 0;
-        break;
-    }
-    case 9:
-    case 14: {
-        s32 st = *(s32*)(pl + offsetof(Player, sel_step));
-        s32 w = (mode == 14);
-        s32 nx;
-        s32 yy;
-        if (st == 0) goto io_none;
-        if (st < 0) goto io_result;
-        if (st >= 4) goto io_result;
-        goto io_prog;
-io_none:
-        yy = lbl_80343DD8;
-        if (w == 0) goto io_prog;
-        nx = -(x + 64);
-        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, pool + 680);
-        yy += lh;
-        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, pool + 692);
-        yy += lh;
-        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, lbl_80347FF8);
-        break;
-io_prog:
-        yy = lbl_80343DD8;
-        DrawTextKeepScale(scale, -(x + 64), yy, font, 0xFFFFFF,
-                          (w != 0) ? pool + 704 : pool + 716);
-        nx = -(x + 64);
-        yy += lh;
-        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, lbl_80347FAC);
-        yy += lh;
-        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, lbl_80348000);
-        yy += lh;
-        yy += lh;
-        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, pool + 304);
-        yy += lh;
-        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, pool + 480);
-        yy += lh;
-        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, lbl_80347FD8);
-        yy += lh;
-        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, lbl_80347FC0);
-        yy += lh;
-        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, pool + 492);
-        showSel = 0;
-        break;
-io_result:
-        yy = lbl_80343DD8;
-        if (st < 0) goto io_neg;
-        DrawTextKeepScale(scale, -(x + 64), yy, font, 0xFFFFFF,
-                          (w != 0) ? lbl_80347F14 : lbl_80347F0C);
-        nx = -(x + 64);
-        yy += lh;
-        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, pool + 732);
-        goto io_done;
-io_neg:
-        if (st >= -1) goto io_done;
-        DrawTextKeepScale(scale, -(x + 64), yy, font, 0xFFFFFF,
-                          (w != 0) ? lbl_80347F14 : lbl_80347F0C);
-        nx = -(x + 64);
-        yy += lh;
-        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, lbl_80347FE8);
-io_done:
-        showSel = 0;
-        break;
-    }
-    case 4: {
-        s32 y = lbl_80343DD8;
-        if (gDemoMode != 0) {
-            s32 nx = -(x + 64);
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 744);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 760);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 772);
-        } else {
-            s32 nx = -(x + 64);
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 220);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 244);
-            y += lh;
-            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, pool + 784);
-        }
-        break;
-    }
-    }
-
-    if (showSel != 0) {
-        s32 bx = *xp + 20;
-        s32 t8 = sz + 8;
-        MBNewTempBlit(lbl_80344E48, bx, 252, sz, sz2);
-        DrawTextKeepScale(scale, bx + t8, 256, font, 0xFFFFFF,
-                          lbl_80348008);
-    }
-    if (showBack != 0) {
-        s32 by;
-        s32 bx;
-        if (showBack == 2) {
-            by = 252 - (lh + 10);
-        } else {
-            by = lh + 262;
-        }
-        bx = *xp + 20;
-        {
-            s32 t8 = sz + 8;
-            MBNewTempBlit(lbl_80344E44, bx, by, sz, sz2);
-            DrawTextKeepScale(scale, bx + t8, by + 4, font, 0xFFFFFF,
-                              lbl_80348010);
-        }
-    }
-}
-#pragma opt_propagation reset
-
-void init_player_change(s32 idx, s32 arg1)
-{
-    u8* p;
-    int i;
-    u8* pl;
-    s32 v;
-    s32 saved;
-    s32 wflag;
-
-    p = (u8*)gPlayers;
-    pl = p + idx * 0x335C;
-    ((Player*)pl)->state = 3;
-
-    for (i = 0; i < 4; i++, p += 0x335C) {
-        if (i != idx) {
-            s32 st = ((Player*)p)->state;
-            if (st == 1 || (u32)(st - 4) <= 1) {
-                v = ((Player*)p)->exit_dest;
-                goto gotv;
-            }
-        }
-    }
-    v = *(s32*)((u32)gPlayers + (u32)(idx * 0x335C) + offsetof(Player, exit_dest));
-gotv:
-    ((Player*)pl)->exit_dest = v;
-
-    saved = *(s32*)(pl + offsetof(Player, hidden_code));
-    change_player(idx, arg1);
-    *(s32*)(pl + offsetof(Player, hidden_code)) = saved;
-
-    setup_tex(idx, 2, 0, 0, lbl_801144A0, lbl_801200B0[arg1 & 7]);
-
-    mbBlitProject(*(void**)((u8*)lbl_80284878 + idx * 132 +
-                            2 * sizeof(BlitEntry) + offsetof(BlitEntry, handle)),
-                  -1, 320);
-
-    wflag = *(u32*)(pl + offsetof(Player, hidden_code)) ? 0 : 1;
-    if (((Player*)pl)->exp == 0) {
-        AudioWelcomeBack(idx, wflag);
-    } else {
-        AudioWelcome(idx, wflag);
-    }
-}
-
-int setup_file_entries(u8* pl, s32 fromLoad)
-{
-    s32 ok = 1;
-    s32 a;
-    s32 b;
-    s32 state;
-    s32 count;
-    u8* row;
-    u8* eb;
-    u8* e;
-    s32 k;
-    s32 nameOff;
-    s32 entOff;
-
-    a = *(s32*)(pl + offsetof(Player, sel_card_chan));
-    b = *(s32*)(pl + offsetof(Player, sel_card_slot));
-    state = *(s32*)((u8*)&lbl_80344A18 + a * 4 + b * 4);
-    if (state == 1) {
-        return -1;
-    }
-    if (state == 3 &&
-        *(s32*)((u8*)&lbl_80344A14 + a * 4 + b * 4) == 1) {
-        count = get_vmu_directory(a, b);
-        if (count < 0) {
-            return 0;
-        }
-        row = lbl_80274578 + a * 132 + b * 132;
-        eb = lbl_80284A88;
-        k = 0;
-        nameOff = 0;
-        entOff = 0;
-        for (; k < count; k++, nameOff += 16, entOff += 36) {
-            e = eb + *(s32*)pl * 324;
-            e += entOff;
-            *(u32*)e = (u32)(row + nameOff + 8);
-            *(s32*)(e + offsetof(VmuMenuEntry, code)) = k + 1000;
-            *(s32*)(e + offsetof(VmuMenuEntry, value)) = 0;
-            *(s32*)(e + offsetof(VmuMenuEntry, dy)) = 4;
-            if (fromLoad == 0) {
-                if (strncmp((char*)*(u32*)e, lbl_80348018, 5) == 0) {
-                    *(s32*)(e + offsetof(VmuMenuEntry, value)) = -1;
-                } else {
-                    ok = 0;
-                }
-            }
-            if (verify_vmu_file_ok(pl, k) == 0) {
-                *(s32*)(e + offsetof(VmuMenuEntry, value)) = -1;
-            }
-            if (*(volatile s32*)(e + offsetof(VmuMenuEntry, value)) == 0) {
-                continue;
-            }
-        }
-        *(u32*)(lbl_80284A88 + *(s32*)pl * 324 + k * 36) = 0;
-        if (fromLoad == 0 && ok != 0) {
-            return 0;
-        }
-        return 1;
-    }
-    return -2;
-}
-
-int verify_vmu_file_ok(u8* pl, s32 v)
-{
-    int i;
-    s32 a = *(s32*)(pl + offsetof(Player, sel_card_chan));
-    s32 b = *(s32*)(pl + offsetof(Player, sel_card_slot));
-    for (i = 0; i < 4; i++) {
-        u8* p = (u8*)gPlayers + i * 0x335C;
-        if (p != pl && ((Player*)p)->state != 0 &&
-            ((Player *)p)->sel_card_chan == a && ((Player *)p)->sel_card_slot == b &&
-            ((Player *)p)->sel_file_cursor == v) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-void setup_vmu_entries(void)
-{
-    char* slotFormat = lbl_80114718;
-    u8* base = lbl_80284878;
-    s32 n = 0;
-    s32 idx = 0;
-    char* buf = (char*)(base + 0x744);
-    VmuMenuEntry* entry;
-    s32* cardPresent = &lbl_80344A14;
-    if (lbl_80344A18 == 3) {
-        if (lbl_80344610[0] == 2) {
-            sprintf(buf, slotFormat, n + 1, (s8)lbl_80343DEC);
-        } else {
-            slotFormat = lbl_80114724;
-            if (n > 0) {
-                goto end;
-            }
-            sprintf(buf, slotFormat, n + 1, idx);
-        }
-        entry = (VmuMenuEntry*)(base + 0x720);
-        entry->text = buf;
-        entry->code = 1000;
-        if (*cardPresent == 1) {
-            entry->value = 0;
-        } else {
-            entry->value = -1;
-        }
-        entry->dy = 4;
-        idx = 1;
-    }
-end:
-    ((VmuMenuEntry*)(base + 0x720))[idx].text = 0;
-}
-
 static s32 sel_set_choice(s32 player, s32 mode);
-
-#pragma opt_propagation off
-void setup_sel_menu(s32 player, s32 mode)
-{
-    u8* bss = lbl_80284878;
-    u8* data = lbl_80121688;
-    u8* field;
-    s32 playerOffset;
-    u8* menu;
-    s32 baseChoice;
-
-    ClearPlayerControl(player, 2);
-    playerOffset = player * 232;
-    menu = data;
-    menu += playerOffset;
-    menu += 712;
-    memcpy(menu, data + 1640, 232);
-
-    field = data;
-    field += playerOffset;
-    baseChoice = ((s32*)data)[player];
-    *(s32*)(field += 712 + offsetof(OptMenuLayout, x)) -= baseChoice;
-    *(s32*)menu = mode;
-
-    switch (mode) {
-    case 0:
-        *(void**)(data + playerOffset + 712 + offsetof(OptMenuLayout, items)) = data + 280;
-        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, sel)) = sel_set_choice(player, mode);
-        break;
-    case 1:
-        *(void**)(data + playerOffset + 712 + offsetof(OptMenuLayout, items)) = data + 388;
-        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, sel)) = sel_set_choice(player, mode);
-        break;
-    case 15:
-        *(void**)(data + playerOffset + 712 + offsetof(OptMenuLayout, items)) = data + 604;
-        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, sel)) = 1;
-        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, y)) = lbl_80343DD8 + 64;
-        break;
-    case 5:
-    case 10: {
-        u8* entries = bss + 1824;
-        VmuMenuEntry* entry;
-        s32 sum;
-        s32 off;
-        s32 i;
-        s32* selected;
-
-        *(void**)(data + playerOffset + 712 + offsetof(OptMenuLayout, items)) = entries;
-        sum = player * 0x335C;
-        *(s32*)field = baseChoice + 4;
-        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, y)) = 70;
-        selected = (s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, sel));
-        *(f32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, scale)) = 0.6f;
-        off = 0;
-        *selected = off;
-        sum = *(s32*)((u8*)gPlayers + sum + offsetof(Player, sel_card_chan)) +
-              *(s32*)((u8*)gPlayers + sum + offsetof(Player, sel_card_slot));
-        sum += 1000;
-        i = 0;
-        for (;; i++, off += 36) {
-            entry = (VmuMenuEntry*)(entries + off);
-            if (entry->text == NULL) {
-                break;
-            }
-            if (sum == entry->code) {
-                *selected = i;
-                break;
-            }
-        }
-        break;
-    }
-    case 8:
-    case 13:
-        *(void**)(data + playerOffset + 712 + offsetof(OptMenuLayout, items)) =
-            (field = bss + player * 324) + 528;
-        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, x)) = baseChoice + 8;
-        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, y)) = 70;
-        *(f32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, scale)) = 0.6f;
-        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, sel)) = *(s32*)((u8*)gPlayers + player * 0x335C + offsetof(Player, sel_file_cursor));
-        if (*(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, sel)) < 0) {
-            *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, sel)) = 0;
-        }
-        break;
-    }
-
-    start_optmenu_nostack(menu, player);
-}
-#pragma opt_propagation reset
-
-void sel_set_inactive(s32 slot)
-{
-    lbl_80121950[slot].state = 0;
-}
-
-#pragma opt_propagation off
-static s32 sel_set_choice(s32 player, s32 mode)
-{
-    u8* menu = (u8*)&lbl_80121950[player];
-    u8* pl = (u8*)gPlayers + player * 0x335C;
-    u8* e;
-    s32 best = -1;
-    s32 i = 0;
-    s32 off = 0;
-    u32 owner;
-
-    for (;;) {
-        e = *(u8**)(menu + offsetof(OptMenuLayout, items)) + off;
-        if (*(u32*)e == 0) {
-            break;
-        }
-        switch (((VmuMenuEntry*)e)->code) {
-        case 1000:
-            ((VmuMenuEntry*)e)->value = 0;
-            break;
-        case 1001:
-            if (gDemoMode != 0) {
-                ((VmuMenuEntry*)e)->value = -1;
-            } else if (lbl_803448AC == 8 && lbl_803448A8 == 3) {
-                ((VmuMenuEntry*)e)->value = -1;
-            } else if (vmu_directory_exists() >= 1) {
-                ((VmuMenuEntry*)e)->value = 0;
-            } else {
-                ((VmuMenuEntry*)e)->value = -1;
-            }
-            break;
-        case 1002:
-            if (gDemoMode != 0) {
-                ((VmuMenuEntry*)e)->value = -1;
-            } else if (vmu_directory_exists() >= 1) {
-                ((VmuMenuEntry*)e)->value = 0;
-            } else {
-                ((VmuMenuEntry*)e)->value = -1;
-            }
-            break;
-        case 1004:
-            if (lbl_803448AC == 8 && lbl_803448A8 == 3) {
-                ((VmuMenuEntry*)e)->value = -1;
-            } else {
-                ((VmuMenuEntry*)e)->value = 0;
-            }
-            break;
-        case 1003:
-            if (lbl_803448AC == 8 && lbl_803448A8 == 3) {
-                ((VmuMenuEntry*)e)->value = -1;
-            } else {
-                owner = *(u32*)(pl + offsetof(Player, hidden_code));
-                if (owner != 0 && owner != (u32)player_sumner_desc) {
-                    ((VmuMenuEntry*)e)->value = -1;
-                } else {
-                    ((VmuMenuEntry*)e)->value = 0;
-                }
-            }
-            break;
-        case 1005:
-            ((VmuMenuEntry*)e)->value = 0;
-            break;
-        }
-        if (((VmuMenuEntry*)e)->value >= 0 && best < 0) {
-            best = i;
-        }
-        i++;
-        off += 36;
-    }
-    return best;
-}
-#pragma opt_propagation reset
-
-s32 other_players_next_level(s32 idx)
-{
-    s32 st;
-    u8* p;
-    int i;
-
-    p = (u8*)gPlayers;
-    for (i = 0; i < 4; i++, p += 0x335C) {
-        if (i != idx) {
-            st = ((Player*)p)->state;
-            if (st == 1 || (u32)(st - 4) <= 1) {
-                return ((Player*)p)->exit_dest;
-            }
-        }
-    }
-    p = (u8*)gPlayers;
-    p += idx * 0x335C;
-    return ((Player*)p)->exit_dest;
-}
-
-int check_active_players(void)
-{
-    int i;
-    u8* p;
-    int count = 0;
-    new_menu_accept(-1, 1);
-    p = (u8*)gPlayers;
-    for (i = 0; i < 4; i++, p += 0x335C) {
-        if (((Player*)p)->state == 0 && (lbl_80344824 & (1 << i))) {
-            new_player(i);
-            count++;
-        }
-    }
-    return count;
-}
-
-/* Poll the async tower/geometry load: 0 while loading, 1 when it just
- * finished, 2 once already complete. */
-int SelectLoadDone(void)
-{
-    int result;
-
-    if (lbl_80344BC0 != 0) {
-        goto already_done;
-    }
-    if (MBOX_BGLoadModelDone() == 0) {
-        goto loading;
-    }
-    LockModels(2);
-    lbl_80344BC0 = 1;
-    result = 1;
-    goto done;
-
-loading:
-    result = 0;
-    goto done;
-already_done:
-    result = 2;
-done:
-    return result;
-}
-
-/* Begin the async tower/geometry load for the select scene. */
-void SelectLoadStart(void)
-{
-    if (lbl_80343DD4 < 0) {
-        lbl_80344BC0 = 0;
-        lbl_80343DD4 = MBOX_BGLoadModelStart(lbl_80348024, -1);
-    }
-}
 
 extern s32 lbl_80343DB8;
 extern s32 lbl_80343DC0;
@@ -2513,266 +462,6 @@ extern s32 ExpToLevel(s32 exp);
 extern void LoadPlyrData(s32 player, s32 pad, s32 mode);
 extern void* MBOX_FindTexture(char* name, s32 mode);
 
-void update_class_attr(s32 player)
-{
-    char* pool = lbl_801143F8;
-    s32 stats[4];
-    u8 statsPad[4];
-    char buf[40];
-    u8 bufPad[4];
-    u8* expslot;
-    s32 lvl;
-    s32 best;
-    u8* pl = (u8*)gPlayers + player * 13148;
-    s32 j;
-
-    LoadPlyrData(player, *(s32*)(pl + offsetof(Player, character)), 0);
-    if (*(s32*)(pl + offsetof(Player, level)) <= 0) {
-        *(s32*)(pl + offsetof(Player, level)) = 1;
-    }
-    switch (*(s32*)(pl + offsetof(Player, state))) {
-    case 2:
-        break;
-    default:
-        return;
-    }
-    switch (*(s32*)(pl + offsetof(Player, motion_state))) {
-    case 4: {
-        s32 sel = *(s32*)(pl + offsetof(Player, respawn_char));
-        s32 avail;
-        s32* xp;
-        s32 tx;
-        s32 y;
-        s32 row;
-        f32 kScale;
-        if (sel < 8) {
-            avail = 1;
-        } else if (*(u16*)(pl + offsetof(Player, save.name) + offsetof(P_SAVE_HEAD, class_unlock)) & (1 << (sel - 8))) {
-            avail = 1;
-        } else {
-            avail = 0;
-        }
-        if (avail == 0) {
-            return;
-        }
-        if (sel == 16) {
-            expslot = 0;
-            for (j = 0; j < 4; j++) {
-                stats[j] = 999;
-            }
-            lvl = 99;
-            best = -1;
-        } else {
-            expslot = pl + offsetof(Player, save.name) + sizeof(P_SAVE_HEAD) +
-                      sel * sizeof(P_SAVE_ATTS);
-            lvl = ExpToLevel(*(s32*)expslot);
-            LoadPlyrData(player, *(s32*)(pl + offsetof(Player, respawn_char)), 0);
-            {
-                u8* cls = lbl_80282930[player];
-                stats[0] = (s32)(*(f32*)(expslot + offsetof(P_SAVE_ATTS, fight_add)) +
-                                 (*(f32*)(cls + 40) +
-                                  (f32)((lvl - 1) * 5)));
-                stats[1] = (s32)(*(f32*)(expslot + offsetof(P_SAVE_ATTS, speed_add)) +
-                                 (*(f32*)(cls + 48) +
-                                  (f32)((lvl - 1) * 5)));
-                stats[2] = (s32)(*(f32*)(expslot + offsetof(P_SAVE_ATTS, armor_add)) +
-                                 (*(f32*)(cls + 56) +
-                                  (f32)((lvl - 1) * 5)));
-                stats[3] = (s32)(*(f32*)(expslot + offsetof(P_SAVE_ATTS, magic_add)) +
-                                 (*(f32*)(cls + 64) +
-                                  (f32)((lvl - 1) * 5)));
-            }
-            for (j = 0; j < 4; j++) {
-                s32 v = stats[j];
-                if (v < 999) {
-                } else {
-                    v = 999;
-                }
-                stats[j] = v;
-            }
-            {
-                s32 mx = 0;
-                best = 0;
-                for (j = 0; j < 4; j++) {
-                    if (stats[j] > mx) {
-                        mx = stats[j];
-                        best = j;
-                    }
-                }
-            }
-        }
-        xp = (s32*)(lbl_80121688 + (player << 2));
-        kScale = lbl_80343DC4;
-        tx = *xp + 81;
-        y = *((s32*)&lbl_80343DB8 + 1);
-        for (row = 0; row < 4; row++, y += lbl_80343DC8) {
-            char* name = GetStringText(167, row, 0);
-            s32 w = DrawNormalText(kScale, name, 6);
-            s32 vx;
-            s32 textX = tx - w;
-            if (best == row) {
-                DrawGlowText(kScale, textX, y - 2, name);
-            } else {
-                DrawTextKeepScale(kScale, textX, y - 2, 6, 0xFFFFFF,
-                                  name);
-            }
-            vx = lbl_80343DB8 + *xp;
-            sprintf(buf, lbl_8034802C, stats[row]);
-            if (best == row) {
-                MBNewTempBlit(MBOX_FindTexture(pool + 824, 0), vx - 6,
-                              y - 6, 68, -1);
-            }
-            DrawTextKeepScale(kScale, vx, y, lbl_80343DC0, 0xFFFFFF, buf);
-        }
-        {
-            s32 y2 = lbl_80343DCC;
-            s32 x2 = -(*xp + 64);
-            if (expslot != 0 && *(s32*)expslot > 0) {
-                sprintf(buf, pool + 836, lvl);
-            } else {
-                sprintf(buf, lbl_80348034);
-            }
-            DrawTextKeepScale(lbl_80343DD0, x2, y2, lbl_80344BBC, 0xFFFFFF,
-                              buf);
-        }
-        break;
-    }
-    case 1: {
-        s32 y2 = lbl_80343DCC;
-        s32 x2 = -(*(s32*)(lbl_80121688 + (player << 2)) + 64);
-        sprintf(buf, pool + 836, ExpToLevel(*(s32*)(pl + offsetof(Player, exp))));
-        DrawTextKeepScale(lbl_80343DD0, x2, y2, lbl_80344BBC, 0xFFFFFF,
-                          buf);
-        break;
-    }
-    }
-}
-
-#pragma opt_propagation off
-void update_class_spec(s32 player)
-{
-    char* pool = lbl_801143F8;
-    u8* blitBase = lbl_80284878;
-    u8* pl = (u8*)gPlayers + player * 0x335C;
-    s32 boff;
-    u8* eWeap;
-    u8* eB;
-    u8* eC;
-    u8* eD;
-    u8* eA;
-    s32 state;
-    s32 cls;
-    s32 spec;
-    s32 known;
-    char* qfmt;
-    char* extra;
-    char* texName;
-    u8 unused[40];
-    StrBlock4 tmp;
-    u8 pad[8];
-
-    PlayerModel(player);
-    setup_player_display(player);
-    setup_tex(player, 2, 0, 0, pool + 168,
-              lbl_801200B0[*(s32*)(pl + offsetof(Player, character)) & 7]);
-    boff = player * 132;
-    eWeap = blitBase;
-    eWeap += boff;
-    mbBlitProject(*(void**)(eWeap += 24), -1, 320);
-    eA = blitBase;
-    eA += boff;
-    mbBlitInit3414(*(void**)(eA += 84), 1);
-    eB = blitBase;
-    eB += boff;
-    mbBlitInit3414(*(void**)(eB += 72), 1);
-    eC = blitBase;
-    eC += boff;
-    mbBlitInit3414(*(void**)(eC += 60), 1);
-    eD = blitBase;
-    eD += boff;
-    mbBlitInit3414(*(void**)(eD += 96), 1);
-
-    if (gGameMode == MG_PLAYER_SELECT) {
-        state = *(s32*)(pl + offsetof(Player, state));
-        if (state == 3) {
-            return;
-        }
-        if (state < 3) {
-            if (state >= 2) {
-                goto substate;
-            }
-        }
-        hide_select_blits(player, 0);
-    }
-    return;
-
-substate:
-    switch (*(s32*)(pl + offsetof(Player, motion_state))) {
-    case 2:
-        break;
-    case 1:
-        cls = *(s32*)(pl + offsetof(Player, character));
-        if (cls == 2 && *(char**)(pl + offsetof(Player, hidden_code)) == player_sumner_desc) {
-            setup_tex(player, 8, 0, 0, pool + 232);
-        } else {
-            setup_tex(player, 8, 0, 0, lbl_80347F58,
-                      lbl_801200B0[cls]);
-        }
-        break;
-    case 0:
-    case 3:
-        hide_select_blits(player, 0);
-        break;
-    case 4:
-        tmp = *(StrBlock4*)(pool + 80);
-        mbBlitInit3414(*(void**)eWeap, 1);
-        spec = *(s32*)(pl + offsetof(Player, respawn_char));
-        if (spec < 8) {
-            known = 1;
-        } else {
-            known = 1;
-            switch (*(u16*)(pl + offsetof(Player, save.name) + offsetof(P_SAVE_HEAD, class_unlock)) & (known << (spec - 8))) {
-            case 0:
-                known = 0;
-                break;
-            }
-        }
-        if (known != 0) {
-            texName = tmp.s[0];
-            extra = lbl_80120104[*(s32*)(pl + offsetof(Player, class_id))];
-            qfmt = 0;
-        } else {
-            qfmt = pool + 848;
-            extra = lbl_80347F44;
-            texName = 0;
-        }
-        if (spec == 16) {
-            setup_tex(player, 3, 0, 0, lbl_80347F4C);
-        } else {
-            setup_tex(player, 3, 0, 0, pool + 156,
-                      lbl_801200B0[spec], extra);
-        }
-        if (texName != 0) {
-            extra = lbl_801200B0[*(s32*)(pl + offsetof(Player, respawn_char))];
-            (void)pbLoad;
-            setup_tex(player, 8, 0, 0, lbl_80347F58, extra);
-        } else {
-            mbBlitInit3414(*(void**)eB, 1);
-            mbBlitInit3414(*(void**)eC, 1);
-            mbBlitInit3414(*(void**)eD, 1);
-        }
-        if (qfmt != 0) {
-            setup_tex(player, 7, 0, 0, qfmt);
-            *(s32*)(blitBase + boff + 7 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 3;
-            *(s32*)(blitBase + boff + 7 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
-        } else {
-            mbBlitInit3414(*(void**)eA, 1);
-        }
-        mbBlitInit3414(*(void**)eWeap, 1);
-        break;
-    }
-}
-#pragma opt_propagation reset
 
 /* Enter / initialise the select screen. */
 extern void abort_player(s32 i);
@@ -2797,7 +486,6 @@ extern s32 lbl_80344B9C;
 extern s32 lbl_80344BA0;
 extern s32 lbl_80344BA4;
 extern s32 sLastWorldLevel;
-extern u8 lbl_80284878[];
 extern f64 lbl_80348038;
 extern void fn_80053C70(void);
 extern void fn_800BC418(s32 startLine, s32 count);
@@ -2810,203 +498,43 @@ extern void mbBlitCvtCoord(void* blit, f32 c);
 extern void mbBlitCalcWidth(void* blit, s32 x, s32 w, f32 h);
 void update_class_spec(s32 player);
 
-#pragma opt_propagation off
-void init_player_select(s32 mode)
-{
-    char* pool = lbl_801143F8;
-    u8* page = lbl_80121688;
-    s32 i2;
-    u8* blits;
-    s32* xp;
-    u8* pl;
-    s32 initValue;
-    u8 _spare[32];
-
-    AudioStopSelect();
-    lbl_80344BB8 = saveFileSize();
-    gGameMode = MG_PLAYER_SELECT;
-    gGameBusy = 0;
-    lbl_8034481C = 0;
-    good_wiz_exit_timer = 0;
-    lbl_80344B84 = -1;
-    welcome_timer = 0;
-    lbl_80344BA8 = 0;
-    lbl_80344BAC = 0;
-    lbl_80344BB4 = 0;
-    if (mode == 1) {
-        towerUpdateCurWorldObj();
-        PlayersRestoreHealth();
-    }
-    {
-        s32 i1;
-        pl = (u8*)gPlayers;
-        for (i1 = 0; i1 < 4; i1++, pl += 13148) {
-            if (!(lbl_80344824 & (1 << i1))) {
-                abort_player(i1);
-            }
-            *(s32*)pl = i1;
-            if (*(s32*)(pl + offsetof(Player, state)) == 4) {
-                *(s32*)(pl + offsetof(Player, state)) = 1;
-            }
-            if (mode == 2 && *(s32*)(pl + offsetof(Player, state)) == 5) {
-                *(s32*)(pl + offsetof(Player, state)) = 2;
-                *(s32*)(pl + offsetof(Player, motion_state)) = 1;
-            }
-            if (*(s32*)(pl + offsetof(Player, state)) == 1) {
-                *(s32*)(pl + offsetof(Player, state)) = 3;
-                player_store_in_save(pl);
-                remove_player_geo(i1);
-            }
-        }
-    }
-    if (mode == 0) {
-        msgInit();
-    }
-    initValue = 0;
-    lbl_80344BC8 = initValue;
-    init_targets();
-    lbl_80344BB0 = initValue;
-    if (mode != 0) {
-        AudioSelectReset();
-        lbl_80344BB0 = 4;
-    }
-    fn_800BC418(2, -1);
-    LoadTowerAndSelect();
-    InitCamera(0);
-    i2 = 0;
-    new_menu_accept(-1, 1);
-    {
-        initValue = 1;
-        for (pl = (u8*)gPlayers; i2 < 4; i2++, pl += 13148) {
-            if (*(s32*)(pl + offsetof(Player, state)) == 0 &&
-                (lbl_80344824 & (initValue << i2))) {
-                new_player(i2);
-            }
-        }
-    }
-    {
-        s32 i3 = 0;
-        s32 j;
-        s32 o132 = 0;
-        s32 o4 = 0;
-        for (pl = (u8*)gPlayers; i3 < 4;
-             i3++, o132 += 132, o4 += 4, pl += 13148) {
-            s32 joff;
-            xp = (s32*)(page + o4);
-            blits = lbl_80284878 + o132;
-            for (j = 0, joff = 0; j < 11; j++, joff += 12) {
-                u8* e = page + joff;
-                void* b;
-                s32 w = *(s32*)(e + 0x20 + offsetof(BlitPlacement, x));
-                s32 h = *(s32*)(e + 0x20 + offsetof(BlitPlacement, y));
-                w += *xp;
-                e += 32;
-                b = (void*)MBCreateBlit(0, 0, w, h, -1, -1);
-                *(void**)(blits + joff) = b;
-                mbBlitInit3414(*(void**)(blits + joff), 1);
-                mbBlitCvtCoord(*(void**)(blits + joff),
-                               (f32)((BlitPlacement *)e)->scale);
-                *(s32*)(blits + joff + offsetof(BlitEntry, mode)) = 0;
-            }
-            *(s32*)(pl + offsetof(Player, exit_dest)) = sLastWorldLevel;
-            if (!(gGameOptions.skip & 1)) {
-                setup_tex(i3, 0, 0, 0, pool + 868, i3 + 1);
-                setup_tex(i3, 1, 0, 0, pool + 880, i3 + 1);
-                setup_tex(i3, 9, 16384, 0, pool + 892);
-                setup_tex(i3, 10, 16384, 0, pool + 904);
-                update_class_spec(i3);
-            }
-            /* placement entries 9 and 10, whose BlitEntry handles sit at the
-             * matching blits+108 / blits+120 slots */
-            mbBlitCalcWidth(*(void**)(blits + 9 * sizeof(BlitEntry) +
-                                      offsetof(BlitEntry, handle)),
-                            *(s32*)(page + 140 + offsetof(BlitPlacement, x)) + *xp,
-                            *(s32*)(page + 140 + offsetof(BlitPlacement, y)),
-                            (f32)*(s32*)(page + 140 + offsetof(BlitPlacement, scale)));
-            mbBlitCalcWidth(*(void**)(blits + 10 * sizeof(BlitEntry) +
-                                      offsetof(BlitEntry, handle)),
-                            *(s32*)(page + 152 + offsetof(BlitPlacement, x)) + *xp,
-                            *(s32*)(page + 152 + offsetof(BlitPlacement, y)),
-                            (f32)*(s32*)(page + 152 + offsetof(BlitPlacement, scale)));
-        }
-    }
-    if (!(gGameOptions.skip & 1)) {
-        lbl_80344B90 = 0;
-        lbl_80344B98 = 0;
-        lbl_80344B94 = 0;
-        lbl_80344BA0 = 0;
-        lbl_80344B9C = 0;
-    }
-    lbl_80344BA4 = 0;
-    fn_80053C70();
-}
-#pragma opt_propagation reset
-
-#pragma opt_propagation off
-void hide_select_blits(s32 arg0, s32 flag)
-{
-    u8* pagebase;
-    u8* entry;
-    s32 pg;
-    s32 j;
-    s32 end;
-    s32 start;
-    void* handle;
-    if (arg0 < 0) {
-        start = 0;
-        end = 3;
-    } else {
-        start = end = arg0;
-    }
-    for (pg = start; pg <= end; pg++) {
-        pagebase = (u8*)lbl_80284878 + pg * 132;
-        for (j = 0; j < 11; j++) {
-            entry = pagebase + j * 12;
-            if ((handle = *(void**)entry) != 0) {
-                if (flag != 0 || (j > 1 && j < 9)) {
-                    mbBlitInit3414(handle, 1);
-                } else {
-                    mbBlitInit3414(handle, 0);
-                }
-                ((BlitEntry*)entry)->mode = 0;
-            }
-        }
-    }
-}
-#pragma opt_propagation reset
-
-void setup_tex(s32 id, s32 slot, s32 flags, s32 hide, char* fmt, ...)
-{
-    va_list ap;
-    void** entry;
-    void* tex;
-    char buf[32];
-
-    va_start(ap, fmt);
-    vsprintf(buf, fmt, ap);
-    tex = MBOX_FindTexture_Err(buf, 0, 1);
-    entry = (void**)((u8*)lbl_80284878 + id * 132 + slot * 12);
-    mbInitBlitEntry(*entry, (u32)tex, 0);
-    mbBlitInit3414(*entry, hide);
-    mbBlitProject(*entry, -1, -1);
-    mbBlitUpdateEntry(*entry, -1, flags);
-    MBBlitSetAlpha(*entry, 0);
-    if (flags & 0x4000) {
-        MBBlitSetColor4(*entry, 0x80808080, 0x80808080, 0x80808080, 0x80808080);
-    }
-}
-
 /* Animate the per-player select blits (one 12-byte entry per slot: handle,
  * mode, timer).  Returns how many entries are still mid-animation. */
 extern u8* MBRomTexPtr(u32 tex);
 extern f64 lbl_80348040;   /* pulse-scale base */
 extern f64 lbl_80348048;   /* pulse-scale step */
-extern f32 lbl_80348050;   /* zoom-in scale step */
+extern f32 lbl_80348050;
+
+void reset_sel_menu(void);
+s32 GetBossNumRunes(s32 boss);
+s32 GetBossBeatFlag(s32 boss);
+static s32 LimitSeltype(u8* player, s32 idx, s32 step);
+s32 do_player_select(void);
+static void do_sel_menu_8008E4F4(s32 player, u32 mode);
+void init_player_change(s32 idx, s32 arg1);
+int setup_file_entries(u8* pl, s32 fromLoad);
+int verify_vmu_file_ok(u8* pl, s32 v);
+void setup_vmu_entries(void);
+void setup_sel_menu(s32 player, s32 mode);
+void sel_set_inactive(s32 slot);
+static s32 sel_set_choice(s32 player, s32 mode);
+s32 other_players_next_level(s32 idx);
+int check_active_players(void);
+int SelectLoadDone(void);
+void SelectLoadStart(void);
+void update_class_attr(s32 player);
+void update_class_spec(s32 player);
+void init_player_select(s32 mode);
+void hide_select_blits(s32 arg0, s32 flag);
+void setup_tex(s32 id, s32 slot, s32 flags, s32 hide, char* fmt, ...);
+s32 serve_blits(s32 player);
+
+   /* zoom-in scale step */
 
 s32 serve_blits(s32 player)
 {
     u8* page = lbl_80121688;
-    u8* blits = lbl_80284878 + player * 132;
+    u8* blits = (u8*)lbl_80284878 + player * 132;
     s32* xp = (s32*)(lbl_80121688 + player * 4);
     f64 kb;
     f64 ka = lbl_80348048;
@@ -3183,4 +711,2243 @@ s32 serve_blits(s32 player)
         }
     }
     return count;
+}
+
+void setup_tex(s32 id, s32 slot, s32 flags, s32 hide, char* fmt, ...)
+{
+    va_list ap;
+    void** entry;
+    void* tex;
+    char buf[32];
+
+    va_start(ap, fmt);
+    vsprintf(buf, fmt, ap);
+    tex = MBOX_FindTexture_Err(buf, 0, 1);
+    entry = (void**)((u8*)lbl_80284878 + id * 132 + slot * 12);
+    mbInitBlitEntry(*entry, (u32)tex, 0);
+    mbBlitInit3414(*entry, hide);
+    mbBlitProject(*entry, -1, -1);
+    mbBlitUpdateEntry(*entry, -1, flags);
+    MBBlitSetAlpha(*entry, 0);
+    if (flags & 0x4000) {
+        MBBlitSetColor4(*entry, 0x80808080, 0x80808080, 0x80808080, 0x80808080);
+    }
+}
+
+void hide_select_blits(s32 arg0, s32 flag)
+{
+    u8* pagebase;
+    u8* entry;
+    s32 pg;
+    s32 j;
+    s32 end;
+    s32 start;
+    void* handle;
+    if (arg0 < 0) {
+        start = 0;
+        end = 3;
+    } else {
+        start = end = arg0;
+    }
+    for (pg = start; pg <= end; pg++) {
+        pagebase = (u8*)lbl_80284878 + pg * 132;
+        for (j = 0; j < 11; j++) {
+            entry = pagebase + j * 12;
+            if ((handle = *(void**)entry) != 0) {
+                if (flag != 0 || (j > 1 && j < 9)) {
+                    mbBlitInit3414(handle, 1);
+                } else {
+                    mbBlitInit3414(handle, 0);
+                }
+                ((BlitEntry*)entry)->mode = 0;
+            }
+        }
+    }
+}
+
+void init_player_select(s32 mode)
+{
+    s32 i;
+    s32 j;
+    Player* pl;
+    u8* page = lbl_80121688; /* s32 x shift per player, then BlitPlacement[] at +32 */
+    u8 unused[32]; /* needed for the stack size, purpose unknown */
+
+    AudioStopSelect();
+    lbl_80344BB8 = saveFileSize();
+    gGameMode = MG_PLAYER_SELECT;
+    gGameBusy = 0;
+    lbl_8034481C = 0;
+    good_wiz_exit_timer = 0;
+    lbl_80344B84 = -1;
+    welcome_timer = 0;
+    lbl_80344BA8 = 0;
+    lbl_80344BAC = 0;
+    lbl_80344BB4 = 0;
+    if (mode == 1) {
+        towerUpdateCurWorldObj();
+        PlayersRestoreHealth();
+    }
+    for (i = 0, pl = gPlayers; i < 4; i++, pl++) {
+        if (!(lbl_80344824 & (1 << i))) {
+            abort_player(i);
+        }
+        pl->index = i;
+        if (pl->state == 4) {
+            pl->state = 1;
+        }
+        if (mode == 2 && pl->state == 5) {
+            pl->state = 2;
+            pl->motion_state = 1;
+        }
+        if (pl->state == 1) {
+            pl->state = 3;
+            player_store_in_save((u8*)pl);
+            remove_player_geo(i);
+        }
+    }
+    if (mode == 0) {
+        msgInit();
+    }
+    lbl_80344BC8 = 0;
+    init_targets();
+    lbl_80344BB0 = 0;
+    if (mode != 0) {
+        AudioSelectReset();
+        lbl_80344BB0 = 4;
+    }
+    fn_800BC418(2, -1);
+    LoadTowerAndSelect();
+    InitCamera(0);
+    check_active_players();
+    for (i = 0, pl = gPlayers; i < 4; i++, pl++) {
+        for (j = 0; j < 11; j++) {
+            lbl_80284878[i][j].handle =
+                (void*)MBCreateBlit(0, 0, ((BlitPlacement*)(page + 32))[j].x + ((s32*)page)[i],
+                                    ((BlitPlacement*)(page + 32))[j].y, -1, -1);
+            mbBlitInit3414(lbl_80284878[i][j].handle, 1);
+            mbBlitCvtCoord(lbl_80284878[i][j].handle,
+                           (f32)((BlitPlacement*)(page + 32))[j].scale);
+            lbl_80284878[i][j].mode = 0;
+        }
+        pl->exit_dest = sLastWorldLevel;
+        if (!(gGameOptions.skip & 1)) {
+            setup_tex(i, 0, 0, 0, "S1_plyr%d", i + 1);
+            setup_tex(i, 1, 0, 0, "S2_plyr%d", i + 1);
+            setup_tex(i, 9, 16384, 0, "S1_border");
+            setup_tex(i, 10, 16384, 0, "S2_border");
+            update_class_spec(i);
+        }
+        mbBlitCalcWidth(lbl_80284878[i][9].handle,
+                        ((BlitPlacement*)(page + 32))[9].x + ((s32*)page)[i],
+                        ((BlitPlacement*)(page + 32))[9].y,
+                        (f32)((BlitPlacement*)(page + 32))[9].scale);
+        mbBlitCalcWidth(lbl_80284878[i][10].handle,
+                        ((BlitPlacement*)(page + 32))[10].x + ((s32*)page)[i],
+                        ((BlitPlacement*)(page + 32))[10].y,
+                        (f32)((BlitPlacement*)(page + 32))[10].scale);
+    }
+    if (!(gGameOptions.skip & 1)) {
+        lbl_80344B90 = 0;
+        lbl_80344B98 = 0;
+        lbl_80344B94 = 0;
+        lbl_80344BA0 = 0;
+        lbl_80344B9C = 0;
+    }
+    lbl_80344BA4 = 0;
+    fn_80053C70();
+}
+
+void update_class_spec(s32 player)
+{
+    u8* blitBase = (u8*)lbl_80284878;
+    u8* pl = (u8*)gPlayers + player * 0x335C;
+    s32 boff;
+    u8* eWeap;
+    u8* eB;
+    u8* eC;
+    u8* eD;
+    u8* eA;
+    s32 state;
+    s32 cls;
+    s32 spec;
+    s32 known;
+    char* qfmt;
+    char* extra;
+    char* texName;
+    u8 unused[40];
+    StrBlock4 tmp;
+    u8 pad[8];
+
+    PlayerModel(player);
+    setup_player_display(player);
+    setup_tex(player, 2, 0, 0, "S12_WEAP_%s",
+              lbl_801200B0[*(s32*)(pl + offsetof(Player, character)) & 7]);
+    boff = player * 132;
+    eWeap = blitBase;
+    eWeap += boff;
+    mbBlitProject(*(void**)(eWeap += 24), -1, 320);
+    eA = blitBase;
+    eA += boff;
+    mbBlitInit3414(*(void**)(eA += 84), 1);
+    eB = blitBase;
+    eB += boff;
+    mbBlitInit3414(*(void**)(eB += 72), 1);
+    eC = blitBase;
+    eC += boff;
+    mbBlitInit3414(*(void**)(eC += 60), 1);
+    eD = blitBase;
+    eD += boff;
+    mbBlitInit3414(*(void**)(eD += 96), 1);
+
+    if (gGameMode == MG_PLAYER_SELECT) {
+        state = *(s32*)(pl + offsetof(Player, state));
+        if (state == 3) {
+            return;
+        }
+        if (state < 3) {
+            if (state >= 2) {
+                goto substate;
+            }
+        }
+        hide_select_blits(player, 0);
+    }
+    return;
+
+substate:
+    switch (*(s32*)(pl + offsetof(Player, motion_state))) {
+    case 2:
+        break;
+    case 1:
+        cls = *(s32*)(pl + offsetof(Player, character));
+        if (cls == 2 && *(char**)(pl + offsetof(Player, hidden_code)) == player_sumner_desc) {
+            setup_tex(player, 8, 0, 0, "SUM_NAME");
+        } else {
+            setup_tex(player, 8, 0, 0, lbl_80347F58,
+                      lbl_801200B0[cls]);
+        }
+        break;
+    case 0:
+    case 3:
+        hide_select_blits(player, 0);
+        break;
+    case 4:
+        tmp = *(StrBlock4*)sStatNames;
+        mbBlitInit3414(*(void**)eWeap, 1);
+        spec = *(s32*)(pl + offsetof(Player, respawn_char));
+        if (spec < 8) {
+            known = 1;
+        } else {
+            known = 1;
+            switch (*(u16*)(pl + offsetof(Player, save.name) + offsetof(P_SAVE_HEAD, class_unlock)) & (known << (spec - 8))) {
+            case 0:
+                known = 0;
+                break;
+            }
+        }
+        if (known != 0) {
+            texName = tmp.s[0];
+            extra = lbl_80120104[*(s32*)(pl + offsetof(Player, class_id))];
+            qfmt = 0;
+        } else {
+            qfmt = "selscrn_questmark";
+            extra = lbl_80347F44;
+            texName = 0;
+        }
+        if (spec == 16) {
+            setup_tex(player, 3, 0, 0, lbl_80347F4C);
+        } else {
+            setup_tex(player, 3, 0, 0, "S12_%s_%s",
+                      lbl_801200B0[spec], extra);
+        }
+        if (texName != 0) {
+            extra = lbl_801200B0[*(s32*)(pl + offsetof(Player, respawn_char))];
+            (void)pbLoad;
+            setup_tex(player, 8, 0, 0, lbl_80347F58, extra);
+        } else {
+            mbBlitInit3414(*(void**)eB, 1);
+            mbBlitInit3414(*(void**)eC, 1);
+            mbBlitInit3414(*(void**)eD, 1);
+        }
+        if (qfmt != 0) {
+            setup_tex(player, 7, 0, 0, qfmt);
+            *(s32*)(blitBase + boff + 7 * sizeof(BlitEntry) + offsetof(BlitEntry, mode)) = 3;
+            *(s32*)(blitBase + boff + 7 * sizeof(BlitEntry) + offsetof(BlitEntry, timer)) = 0;
+        } else {
+            mbBlitInit3414(*(void**)eA, 1);
+        }
+        mbBlitInit3414(*(void**)eWeap, 1);
+        break;
+    }
+}
+
+void update_class_attr(s32 player)
+{
+    s32 stats[4];
+    u8 statsPad[4];
+    char buf[40];
+    u8 bufPad[4];
+    u8* expslot;
+    s32 lvl;
+    s32 best;
+    u8* pl = (u8*)gPlayers + player * 13148;
+    s32 j;
+
+    LoadPlyrData(player, *(s32*)(pl + offsetof(Player, character)), 0);
+    if (*(s32*)(pl + offsetof(Player, level)) <= 0) {
+        *(s32*)(pl + offsetof(Player, level)) = 1;
+    }
+    switch (*(s32*)(pl + offsetof(Player, state))) {
+    case 2:
+        break;
+    default:
+        return;
+    }
+    switch (*(s32*)(pl + offsetof(Player, motion_state))) {
+    case 4: {
+        s32 sel = *(s32*)(pl + offsetof(Player, respawn_char));
+        s32 avail;
+        s32* xp;
+        s32 tx;
+        s32 y;
+        s32 row;
+        f32 kScale;
+        if (sel < 8) {
+            avail = 1;
+        } else if (*(u16*)(pl + offsetof(Player, save.name) + offsetof(P_SAVE_HEAD, class_unlock)) & (1 << (sel - 8))) {
+            avail = 1;
+        } else {
+            avail = 0;
+        }
+        if (avail == 0) {
+            return;
+        }
+        if (sel == 16) {
+            expslot = 0;
+            for (j = 0; j < 4; j++) {
+                stats[j] = 999;
+            }
+            lvl = 99;
+            best = -1;
+        } else {
+            expslot = pl + offsetof(Player, save.name) + sizeof(P_SAVE_HEAD) +
+                      sel * sizeof(P_SAVE_ATTS);
+            lvl = ExpToLevel(*(s32*)expslot);
+            LoadPlyrData(player, *(s32*)(pl + offsetof(Player, respawn_char)), 0);
+            {
+                u8* cls = lbl_80282930[player];
+                stats[0] = (s32)(*(f32*)(expslot + offsetof(P_SAVE_ATTS, fight_add)) +
+                                 (*(f32*)(cls + 40) +
+                                  (f32)((lvl - 1) * 5)));
+                stats[1] = (s32)(*(f32*)(expslot + offsetof(P_SAVE_ATTS, speed_add)) +
+                                 (*(f32*)(cls + 48) +
+                                  (f32)((lvl - 1) * 5)));
+                stats[2] = (s32)(*(f32*)(expslot + offsetof(P_SAVE_ATTS, armor_add)) +
+                                 (*(f32*)(cls + 56) +
+                                  (f32)((lvl - 1) * 5)));
+                stats[3] = (s32)(*(f32*)(expslot + offsetof(P_SAVE_ATTS, magic_add)) +
+                                 (*(f32*)(cls + 64) +
+                                  (f32)((lvl - 1) * 5)));
+            }
+            for (j = 0; j < 4; j++) {
+                s32 v = stats[j];
+                if (v < 999) {
+                } else {
+                    v = 999;
+                }
+                stats[j] = v;
+            }
+            {
+                s32 mx = 0;
+                best = 0;
+                for (j = 0; j < 4; j++) {
+                    if (stats[j] > mx) {
+                        mx = stats[j];
+                        best = j;
+                    }
+                }
+            }
+        }
+        xp = (s32*)(lbl_80121688 + (player << 2));
+        kScale = lbl_80343DC4;
+        tx = *xp + 81;
+        y = *((s32*)&lbl_80343DB8 + 1);
+        for (row = 0; row < 4; row++, y += lbl_80343DC8) {
+            char* name = GetStringText(167, row, 0);
+            s32 w = DrawNormalText(kScale, name, 6);
+            s32 vx;
+            s32 textX = tx - w;
+            if (best == row) {
+                DrawGlowText(kScale, textX, y - 2, name);
+            } else {
+                DrawTextKeepScale(kScale, textX, y - 2, 6, 0xFFFFFF,
+                                  name);
+            }
+            vx = lbl_80343DB8 + *xp;
+            sprintf(buf, lbl_8034802C, stats[row]);
+            if (best == row) {
+                MBNewTempBlit(MBOX_FindTexture("ATT_GLOW", 0), vx - 6,
+                              y - 6, 68, -1);
+            }
+            DrawTextKeepScale(kScale, vx, y, lbl_80343DC0, 0xFFFFFF, buf);
+        }
+        {
+            s32 y2 = lbl_80343DCC;
+            s32 x2 = -(*xp + 64);
+            if (expslot != 0 && *(s32*)expslot > 0) {
+                sprintf(buf, "Level %d", lvl);
+            } else {
+                sprintf(buf, lbl_80348034);
+            }
+            DrawTextKeepScale(lbl_80343DD0, x2, y2, lbl_80344BBC, 0xFFFFFF,
+                              buf);
+        }
+        break;
+    }
+    case 1: {
+        s32 y2 = lbl_80343DCC;
+        s32 x2 = -(*(s32*)(lbl_80121688 + (player << 2)) + 64);
+        sprintf(buf, "Level %d", ExpToLevel(*(s32*)(pl + offsetof(Player, exp))));
+        DrawTextKeepScale(lbl_80343DD0, x2, y2, lbl_80344BBC, 0xFFFFFF,
+                          buf);
+        break;
+    }
+    }
+}
+
+/* Begin the async tower/geometry load for the select scene. */
+void SelectLoadStart(void)
+{
+    if (lbl_80343DD4 < 0) {
+        lbl_80344BC0 = 0;
+        lbl_80343DD4 = MBOX_BGLoadModelStart(lbl_80348024, -1);
+    }
+}
+
+/* Poll the async tower/geometry load: 0 while loading, 1 when it just
+ * finished, 2 once already complete. */
+int SelectLoadDone(void)
+{
+    int result;
+
+    if (lbl_80344BC0 != 0) {
+        goto already_done;
+    }
+    if (MBOX_BGLoadModelDone() == 0) {
+        goto loading;
+    }
+    LockModels(2);
+    lbl_80344BC0 = 1;
+    result = 1;
+    goto done;
+
+loading:
+    result = 0;
+    goto done;
+already_done:
+    result = 2;
+done:
+    return result;
+}
+
+int check_active_players(void)
+{
+    int i;
+    u8* p;
+    int count = 0;
+    new_menu_accept(-1, 1);
+    p = (u8*)gPlayers;
+    for (i = 0; i < 4; i++, p += sizeof(Player)) {
+        if (((Player*)p)->state == 0 && (lbl_80344824 & (1 << i))) {
+            new_player(i);
+            count++;
+        }
+    }
+    return count;
+}
+
+s32 other_players_next_level(s32 idx)
+{
+    s32 st;
+    u8* p;
+    int i;
+
+    p = (u8*)gPlayers;
+    for (i = 0; i < 4; i++, p += 0x335C) {
+        if (i != idx) {
+            st = ((Player*)p)->state;
+            if (st == 1 || (u32)(st - 4) <= 1) {
+                return ((Player*)p)->exit_dest;
+            }
+        }
+    }
+    p = (u8*)gPlayers;
+    p += idx * 0x335C;
+    return ((Player*)p)->exit_dest;
+}
+
+static s32 sel_set_choice(s32 player, s32 mode)
+{
+    u8* menu = (u8*)&lbl_80121950[player];
+    u8* pl = (u8*)gPlayers + player * 0x335C;
+    u8* e;
+    s32 best = -1;
+    s32 i = 0;
+    s32 off = 0;
+    u32 owner;
+
+    for (;;) {
+        e = *(u8**)(menu + offsetof(OptMenuLayout, items)) + off;
+        if (*(u32*)e == 0) {
+            break;
+        }
+        switch (((VmuMenuEntry*)e)->code) {
+        case 1000:
+            ((VmuMenuEntry*)e)->value = 0;
+            break;
+        case 1001:
+            if (gDemoMode != 0) {
+                ((VmuMenuEntry*)e)->value = -1;
+            } else if (lbl_803448AC == 8 && lbl_803448A8 == 3) {
+                ((VmuMenuEntry*)e)->value = -1;
+            } else if (vmu_directory_exists() >= 1) {
+                ((VmuMenuEntry*)e)->value = 0;
+            } else {
+                ((VmuMenuEntry*)e)->value = -1;
+            }
+            break;
+        case 1002:
+            if (gDemoMode != 0) {
+                ((VmuMenuEntry*)e)->value = -1;
+            } else if (vmu_directory_exists() >= 1) {
+                ((VmuMenuEntry*)e)->value = 0;
+            } else {
+                ((VmuMenuEntry*)e)->value = -1;
+            }
+            break;
+        case 1004:
+            if (lbl_803448AC == 8 && lbl_803448A8 == 3) {
+                ((VmuMenuEntry*)e)->value = -1;
+            } else {
+                ((VmuMenuEntry*)e)->value = 0;
+            }
+            break;
+        case 1003:
+            if (lbl_803448AC == 8 && lbl_803448A8 == 3) {
+                ((VmuMenuEntry*)e)->value = -1;
+            } else {
+                owner = *(u32*)(pl + offsetof(Player, hidden_code));
+                if (owner != 0 && owner != (u32)player_sumner_desc) {
+                    ((VmuMenuEntry*)e)->value = -1;
+                } else {
+                    ((VmuMenuEntry*)e)->value = 0;
+                }
+            }
+            break;
+        case 1005:
+            ((VmuMenuEntry*)e)->value = 0;
+            break;
+        }
+        if (((VmuMenuEntry*)e)->value >= 0 && best < 0) {
+            best = i;
+        }
+        i++;
+        off += 36;
+    }
+    return best;
+}
+
+void sel_set_inactive(s32 slot)
+{
+    lbl_80121950[slot].state = 0;
+}
+
+void setup_sel_menu(s32 player, s32 mode)
+{
+    u8* bss = (u8*)lbl_80284878;
+    u8* data = lbl_80121688;
+    u8* field;
+    s32 playerOffset;
+    u8* menu;
+    s32 baseChoice;
+
+    ClearPlayerControl(player, 2);
+    playerOffset = player * 232;
+    menu = data;
+    menu += playerOffset;
+    menu += 712;
+    memcpy(menu, data + 1640, 232);
+
+    field = data;
+    field += playerOffset;
+    baseChoice = ((s32*)data)[player];
+    *(s32*)(field += 712 + offsetof(OptMenuLayout, x)) -= baseChoice;
+    *(s32*)menu = mode;
+
+    switch (mode) {
+    case 0:
+        *(void**)(data + playerOffset + 712 + offsetof(OptMenuLayout, items)) = data + 280;
+        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, sel)) = sel_set_choice(player, mode);
+        break;
+    case 1:
+        *(void**)(data + playerOffset + 712 + offsetof(OptMenuLayout, items)) = data + 388;
+        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, sel)) = sel_set_choice(player, mode);
+        break;
+    case 15:
+        *(void**)(data + playerOffset + 712 + offsetof(OptMenuLayout, items)) = data + 604;
+        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, sel)) = 1;
+        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, y)) = lbl_80343DD8 + 64;
+        break;
+    case 5:
+    case 10: {
+        u8* entries = bss + 1824;
+        VmuMenuEntry* entry;
+        s32 sum;
+        s32 off;
+        s32 i;
+        s32* selected;
+
+        *(void**)(data + playerOffset + 712 + offsetof(OptMenuLayout, items)) = entries;
+        sum = player * 0x335C;
+        *(s32*)field = baseChoice + 4;
+        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, y)) = 70;
+        selected = (s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, sel));
+        *(f32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, scale)) = 0.6f;
+        off = 0;
+        *selected = off;
+        sum = *(s32*)((u8*)gPlayers + sum + offsetof(Player, sel_card_chan)) +
+              *(s32*)((u8*)gPlayers + sum + offsetof(Player, sel_card_slot));
+        sum += 1000;
+        i = 0;
+        for (;; i++, off += 36) {
+            entry = (VmuMenuEntry*)(entries + off);
+            if (entry->text == NULL) {
+                break;
+            }
+            if (sum == entry->code) {
+                *selected = i;
+                break;
+            }
+        }
+        break;
+    }
+    case 8:
+    case 13:
+        *(void**)(data + playerOffset + 712 + offsetof(OptMenuLayout, items)) =
+            (field = bss + player * 324) + 528;
+        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, x)) = baseChoice + 8;
+        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, y)) = 70;
+        *(f32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, scale)) = 0.6f;
+        *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, sel)) = *(s32*)((u8*)gPlayers + player * 0x335C + offsetof(Player, sel_file_cursor));
+        if (*(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, sel)) < 0) {
+            *(s32*)(data + playerOffset + 712 + offsetof(OptMenuLayout, sel)) = 0;
+        }
+        break;
+    }
+
+    start_optmenu_nostack(menu, player);
+}
+
+void setup_vmu_entries(void)
+{
+    char* slotFormat = " SLOT  %d%c";
+    u8* base = (u8*)lbl_80284878;
+    s32 n = 0;
+    s32 idx = 0;
+    char* buf = (char*)(base + 0x744);
+    VmuMenuEntry* entry;
+    s32* cardPresent = &lbl_80344A14;
+    if (lbl_80344A18 == 3) {
+        if (lbl_80344610[0] == 2) {
+            sprintf(buf, slotFormat, n + 1, (s8)lbl_80343DEC);
+        } else {
+            slotFormat = " SLOT  %d";
+            if (n > 0) {
+                goto end;
+            }
+            sprintf(buf, slotFormat, n + 1, idx);
+        }
+        entry = (VmuMenuEntry*)(base + 0x720);
+        entry->text = buf;
+        entry->code = 1000;
+        if (*cardPresent == 1) {
+            entry->value = 0;
+        } else {
+            entry->value = -1;
+        }
+        entry->dy = 4;
+        idx = 1;
+    }
+end:
+    ((VmuMenuEntry*)(base + 0x720))[idx].text = 0;
+}
+
+int verify_vmu_file_ok(u8* pl, s32 v)
+{
+    Player* p;
+    int i;
+    s32 a = ((Player*)pl)->sel_card_chan;
+    s32 b = ((Player*)pl)->sel_card_slot;
+
+    for (i = 0; i < 4; i++) {
+        p = &gPlayers[i];
+        if (p == (Player*)pl) {
+            continue;
+        }
+        if (p->state == 0) {
+            continue;
+        }
+        if (p->sel_card_chan == a && p->sel_card_slot == b && p->sel_file_cursor == v) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int setup_file_entries(u8* pl, s32 fromLoad)
+{
+    s32 count;
+    u8* row;
+    s32 k;
+    s32 a;
+    s32 ok = 1;
+    s32 b;
+    VmuMenuEntry* e;
+    s32 n = 0; /* usable files; nothing reads it, but the original does the test */
+
+    a = ((Player*)pl)->sel_card_chan;
+    b = ((Player*)pl)->sel_card_slot;
+    if (*(s32*)((u8*)&lbl_80344A18 + ((Player*)pl)->sel_card_chan * 4 + ((Player*)pl)->sel_card_slot * 4) == 1) {
+        return -1;
+    }
+    if (*(s32*)((u8*)&lbl_80344A18 + ((Player*)pl)->sel_card_chan * 4 + ((Player*)pl)->sel_card_slot * 4) == 3 &&
+        *(s32*)((u8*)&lbl_80344A14 + ((Player*)pl)->sel_card_chan * 4 + ((Player*)pl)->sel_card_slot * 4) == 1) {
+        count = get_vmu_directory(a, b);
+        if (count < 0) {
+            return 0;
+        }
+        row = lbl_80274578 + a * 132 + b * 132;
+        for (k = 0; k < count; k++) {
+            e = &((VmuMenuEntry*)(lbl_80284A88 + *(s32*)pl * 324))[k];
+            e->text = (char*)(row + k * 16 + 8);
+            e->code = k + 1000;
+            e->value = 0;
+            e->dy = 4;
+            if (fromLoad == 0) {
+                if (strncmp(e->text, lbl_80348018, 5) == 0) {
+                    e->value = -1;
+                } else {
+                    ok = 0;
+                }
+            }
+            if (verify_vmu_file_ok(pl, k) == 0) {
+                e->value = -1;
+            }
+            if (e->value >= 0) {
+                n++;
+            }
+        }
+        ((VmuMenuEntry*)(lbl_80284A88 + *(s32*)pl * 324))[k].text = 0;
+        if (fromLoad == 0 && ok != 0) {
+            return 0;
+        }
+        return 1;
+    }
+    return -2;
+}
+
+static void do_sel_menu_8008E4F4(s32 player, u32 mode)
+{
+    s32* xp;
+    u8* tbl;
+    s32 lh;
+    s32 sz;
+    s32 sz2;
+    s32 font;
+    s32 showBack;
+    s32 showSel;
+    s32 x;
+    f32 scale;
+    u8* pl;
+    f32 scale0;
+    char buf[32];
+
+    scale0 = lbl_80343DE0;
+    tbl = lbl_80121688;
+    xp = (s32*)(tbl + (player << 2));
+    pl = (u8*)gPlayers + player * 13148;
+    scale = scale0;
+    lh = lbl_80343DDC;
+    font = lbl_80344BC4;
+    showSel = 1;
+    showBack = 0;
+    x = *xp;
+    sz = (s32)(16.0f * scale0);
+    sz2 = (s32)(16.0f * scale0);
+
+    switch (mode) {
+    case 0:
+        showBack = 1;
+        /* fall through */
+    case 1:
+        sel_set_choice(player, mode);
+        break;
+    case 2: {
+        s32 nx = -(x + 64);
+        s32 bx;
+        s32 x2;
+        s32 tx;
+        s32 y2;
+        DrawTextKeepScale(0.8f, nx, 64, 6, 0xFFFFFF, lbl_80347F68);
+        DrawTextKeepScale(0.8f, nx, 90, 6, 0xFFFFFF, lbl_80347F70);
+        DrawTextKeepScale(0.8f, nx, 116, 6, 0xFFFFFF,
+                          lbl_80347F78);
+        bx = *xp + sz;
+        bx += 10;
+        y2 = lbl_80343DE4;
+        lh = 20;
+        x2 = bx - sz;
+        MBNewTempBlit(lbl_80344E30, x2, y2, sz, sz2);
+        MBNewTempBlit(lbl_80344E2C, bx, y2, sz, sz2);
+        tx = sz + 8;
+        tx = bx + tx;
+        DrawTextKeepScale(scale, tx, y2 + 4, font, 0xFFFFFF, lbl_80347F1C);
+        MBNewTempBlit(lbl_80344E38, x2, y2 + 20, sz, sz2);
+        MBNewTempBlit(lbl_80344E34, bx, y2 + 20, sz, sz2);
+        DrawTextKeepScale(scale, tx, y2 + 24, font, 0xFFFFFF,
+                          lbl_80347F80);
+        MBNewTempBlit(lbl_80344E48, bx, y2 + 40, sz, sz2);
+        DrawTextKeepScale(scale, tx, y2 + 44, font, 0xFFFFFF,
+                          lbl_80347F88);
+        MBNewTempBlit(lbl_80344E44, bx, y2 + 60, sz, sz2);
+        DrawTextKeepScale(scale, tx, y2 + 64, font, 0xFFFFFF,
+                          lbl_80347F90);
+        showSel = 0;
+        break;
+    }
+    case 3: {
+        s32 bx = x + sz;
+        s32 by = lbl_80343DE4 + 52;
+        s32 t;
+        bx += 10;
+        lh = 20;
+        MBNewTempBlit(lbl_80344E38, bx - sz, by, sz, sz2);
+        MBNewTempBlit(lbl_80344E34, bx, by, sz, sz2);
+        DrawTextKeepScale(scale, bx + (sz + 8), by + 4, font,
+                          0xFFFFFF, lbl_80347F1C);
+        if (*(s32*)(pl + offsetof(Player, respawn_char)) < 8) {
+            t = 1;
+        } else {
+            t = 1;
+            switch (*(u16*)(pl + offsetof(Player, save.name) + offsetof(P_SAVE_HEAD, class_unlock)) & (t << (*(s32*)(pl + offsetof(Player, respawn_char)) - 8))) {
+            case 0:
+                t = 0;
+                break;
+            default:
+                break;
+            }
+        }
+        if (t != 0) {
+            showSel = 1;
+        } else {
+            showSel = 0;
+        }
+        break;
+    }
+    case 5:
+        if (*(s32*)(pl + offsetof(Player, sel_step)) == 0) {
+            u8* row = tbl + player * 232;
+            s32 y = lbl_80343DE8 + *(s32*)(row + 712 + offsetof(OptMenuLayout, y)) - lh * 6;
+            s32 nx = -(x + 64);
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347F98);
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Character");
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Not Saved.");
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Load new");
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Character");
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FA0);
+            break;
+        }
+        /* fall through */
+    case 10: {
+        u8* row = tbl + player * 232;
+        s32 y = lbl_80343DE8 + *(s32*)(row + 712 + offsetof(OptMenuLayout, y)) - lh * 3;
+        s32 nx = -(x + 64);
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FA8);
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FAC);
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FB4);
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "in Slot A");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "will now be");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "accessed.");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Do not touch");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FBC);
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "POWER Button");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FC0);
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Memory Card");
+        showBack = 1;
+        break;
+    }
+    case 7: {
+        s32 y = lbl_80343DD8;
+        s32 nx = -(x + 64);
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "No Gauntlet");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "save data on");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FAC);
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FC8);
+        break;
+    }
+    case 8: {
+        u8* row = tbl + player * 232;
+        s32 y = lbl_80343DE8 + *(s32*)(row + 712 + offsetof(OptMenuLayout, y)) - lh * 2;
+        s32 nx = -(x + 64);
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Choose a");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "File to Load");
+        showBack = 1;
+        break;
+    }
+    case 13: {
+        u8* row = tbl + player * 232;
+        s32 y = lbl_80343DE8 + *(s32*)(row + 712 + offsetof(OptMenuLayout, y)) - lh * 3;
+        s32 nx = -(x + 64);
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Choose a");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Location to");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Write to");
+        showBack = 1;
+        break;
+    }
+    case 6: {
+        s32 st = *(s32*)(pl + offsetof(Player, sel_step));
+        s32 y = lbl_80343DD8 - lh * 5;
+        s32 nx;
+        if (st == 0) goto fmt_none;
+        if (st < 0) goto fmt_result;
+        if (st >= 4) goto fmt_result;
+        goto fmt_prog;
+fmt_none:
+        nx = -(x + 64);
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Unformatted");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FAC);
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FC8);
+        y += lh;
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Would you");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FD0);
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "format it?");
+        break;
+fmt_prog:
+        nx = -(x + 64);
+        y = lbl_80343DD8;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Formatting...");
+        y += lh;
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Do not touch");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "the POWER");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FD8);
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FC0);
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Memory Card!");
+        showSel = 0;
+        break;
+fmt_result:
+        if (st >= 0) {
+            nx = -(x + 64);
+            y = lbl_80343DD8;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FE0);
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Complete.");
+        } else {
+            nx = -(x + 64);
+            y = lbl_80343DD8;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FE0);
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FE8);
+        }
+        showSel = 0;
+        break;
+    }
+    case 11:
+    case 12: {
+        s32 st = *(s32*)(pl + offsetof(Player, sel_step));
+        s32 y = lbl_80343DD8 - lh * 5;
+        s32 nx;
+        s32 fr;
+        if (st == 0) goto cr_none;
+        if (st < 0) goto cr_result;
+        if (st >= 4) goto cr_result;
+        goto cr_prog;
+cr_none:
+        if ((s32)mode == 11) {
+            nx = -(x + 64);
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Unformatted");
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FAC);
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FC8);
+            y += lh;
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Format Memory");
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FB4);
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "And Create");
+            y += lh;
+            sprintf(buf, "%d Blocks", lbl_80344BB8 / 8192);
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, buf);
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Save File?");
+        } else {
+            nx = -(x + 64);
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "No Gauntlet");
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "save data on");
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FAC);
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FC8);
+            y += lh;
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FF0);
+            y += lh;
+            sprintf(buf, "%d Blocks", lbl_80344BB8 / 8192);
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, buf);
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Save File?");
+            y += lh;
+            y += lh;
+            fr = saveGetFreeBytes(*(s32*)(pl + offsetof(Player, sel_card_chan)),
+                                  *(s32*)(pl + offsetof(Player, sel_card_slot)));
+            sprintf(buf, "%d Blocks Free", fr / 8192);
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, buf);
+        }
+        break;
+cr_prog:
+        nx = -(x + 64);
+        y = lbl_80343DD8;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Creating");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Gauntlet");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Save File...");
+        y += lh;
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Do not touch");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "the POWER");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FD8);
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FC0);
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Memory Card!");
+        showSel = 0;
+        break;
+cr_result:
+        if (st < 1000) goto cr_chk2;
+        nx = -(x + 64);
+        y = lbl_80343DD8;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Insufficient");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Free Space.");
+        goto cr_done;
+cr_chk2:
+        if (st < 0) goto cr_fail;
+        nx = -(x + 64);
+        y = lbl_80343DD8;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Save File");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Created.");
+        goto cr_done;
+cr_fail:
+        nx = -(x + 64);
+        y = lbl_80343DD8;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FF0);
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Save File");
+        y += lh;
+        DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, lbl_80347FE8);
+cr_done:
+        showSel = 0;
+        break;
+    }
+    case 9:
+    case 14: {
+        s32 st = *(s32*)(pl + offsetof(Player, sel_step));
+        s32 w = (mode == 14);
+        s32 nx;
+        s32 yy;
+        if (st == 0) goto io_none;
+        if (st < 0) goto io_result;
+        if (st >= 4) goto io_result;
+        goto io_prog;
+io_none:
+        yy = lbl_80343DD8;
+        if (w == 0) goto io_prog;
+        nx = -(x + 64);
+        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, "Overwrite");
+        yy += lh;
+        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, "Existing");
+        yy += lh;
+        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, lbl_80347FF8);
+        break;
+io_prog:
+        yy = lbl_80343DD8;
+        DrawTextKeepScale(scale, -(x + 64), yy, font, 0xFFFFFF,
+                          (w != 0) ? "Writing to" : "Loading from");
+        nx = -(x + 64);
+        yy += lh;
+        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, lbl_80347FAC);
+        yy += lh;
+        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, lbl_80348000);
+        yy += lh;
+        yy += lh;
+        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, "Do not touch");
+        yy += lh;
+        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, "the POWER");
+        yy += lh;
+        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, lbl_80347FD8);
+        yy += lh;
+        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, lbl_80347FC0);
+        yy += lh;
+        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, "Memory Card!");
+        showSel = 0;
+        break;
+io_result:
+        yy = lbl_80343DD8;
+        if (st < 0) goto io_neg;
+        DrawTextKeepScale(scale, -(x + 64), yy, font, 0xFFFFFF,
+                          (w != 0) ? lbl_80347F14 : lbl_80347F0C);
+        nx = -(x + 64);
+        yy += lh;
+        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, "Complete");
+        goto io_done;
+io_neg:
+        if (st >= -1) goto io_done;
+        DrawTextKeepScale(scale, -(x + 64), yy, font, 0xFFFFFF,
+                          (w != 0) ? lbl_80347F14 : lbl_80347F0C);
+        nx = -(x + 64);
+        yy += lh;
+        DrawTextKeepScale(scale, nx, yy, font, 0xFFFFFF, lbl_80347FE8);
+io_done:
+        showSel = 0;
+        break;
+    }
+    case 4: {
+        s32 y = lbl_80343DD8;
+        if (gDemoMode != 0) {
+            s32 nx = -(x + 64);
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Are you sure");
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "you want");
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "to Quit?");
+        } else {
+            s32 nx = -(x + 64);
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Character");
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Not Saved.");
+            y += lh;
+            DrawTextKeepScale(scale, nx, y, font, 0xFFFFFF, "Quit Anyway?");
+        }
+        break;
+    }
+    }
+
+    if (showSel != 0) {
+        s32 bx = *xp + 20;
+        s32 t8 = sz + 8;
+        MBNewTempBlit(lbl_80344E48, bx, 252, sz, sz2);
+        DrawTextKeepScale(scale, bx + t8, 256, font, 0xFFFFFF,
+                          lbl_80348008);
+    }
+    if (showBack != 0) {
+        s32 by;
+        s32 bx;
+        if (showBack == 2) {
+            by = 252 - (lh + 10);
+        } else {
+            by = lh + 262;
+        }
+        bx = *xp + 20;
+        {
+            s32 t8 = sz + 8;
+            MBNewTempBlit(lbl_80344E44, bx, by, sz, sz2);
+            DrawTextKeepScale(scale, bx + t8, by + 4, font, 0xFFFFFF,
+                              lbl_80348010);
+        }
+    }
+}
+
+void init_player_change(s32 idx, s32 arg1)
+{
+    Player* p = &gPlayers[idx];
+    char* saved;
+    s32 wflag;
+    BlitEntry (*row)[11];
+
+    p->state = 3;
+    p->exit_dest = other_players_next_level(idx);
+    saved = p->hidden_code;
+    change_player(idx, arg1);
+    p->hidden_code = saved;
+    setup_tex(idx, 2, 0, 0, "S12_WEAP_%s", lbl_801200B0[arg1 & 7]);
+    row = lbl_80284878;
+    mbBlitProject(row[idx][2].handle, -1, 320);
+    wflag = p->hidden_code ? 0 : 1;
+    if (p->exp == 0) {
+        AudioWelcomeBack(idx, wflag);
+    } else {
+        AudioWelcome(idx, wflag);
+    }
+}
+
+static s32 LimitSeltype(u8* player, s32 idx, s32 step);
+
+/* ---- helpers that the compiler expands in do_player_select ----
+ * vmu_formating, init_blit_fx, set_selected_blit, player_selected and useable_class
+ * are names from the Xbox symbol list; the bodies are rebuilt from the GameCube code.
+ * SelSetChoice, SelSetInactive and StartNewPlayers are made-up names: the first two do
+ * what the Xbox names sel_set_choice / sel_set_inactive say, but those names are
+ * already given to two other functions of this file (possibly wrongly). */
+
+/* Put the menu cursor on the entry with this code, if it is enabled. */
+static inline void SelSetChoice(u8* menu, s32 code)
+{
+    VmuMenuEntry* items = (VmuMenuEntry*)((OptMenuLayout*)menu)->items;
+    s32 found = -1;
+    s32 i;
+
+    for (i = 0;; i++) {
+        if (items[i].text == NULL) {
+            break;
+        }
+        if (items[i].code == code && items[i].value >= 0) {
+            found = i;
+            break;
+        }
+    }
+    if (found >= 0) {
+        ((OptMenuLayout*)menu)->sel = found;
+    }
+}
+
+/* Disable the entries with this code. */
+static inline void SelSetInactive(u8* menu, s32 code)
+{
+    s32 i;
+
+    for (i = 0;; i++) {
+        VmuMenuEntry* e = *(VmuMenuEntry**)(menu + offsetof(OptMenuLayout, items)) + i;
+        if (e->text == NULL) {
+            break;
+        }
+        if (e->code == code && e->value >= 0) {
+            e->value = -1;
+        }
+    }
+}
+
+/* Is another player formatting or writing the card that this player picked? */
+static inline s32 vmu_formating(u8* pl)
+{
+    s32 i;
+
+    for (i = 0; i < 4; i++) {
+        Player* q = &gPlayers[i];
+        if (q->state == 2 && pl != (u8*)q &&
+            q->sel_card_chan == ((Player*)pl)->sel_card_chan &&
+            q->sel_card_slot == ((Player*)pl)->sel_card_slot) {
+            switch (q->motion_state) {
+            case 6:
+            case 11:
+            case 12:
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* Start the players whose pad has joined. */
+static inline void StartNewPlayers(void)
+{
+    int i;
+    u8* p = (u8*)gPlayers;
+
+    for (i = 0; i < 4; i++, p += sizeof(Player)) {
+        if (((Player*)p)->state == 0 && (lbl_80344824 & (1 << i))) {
+            new_player(i);
+        }
+    }
+}
+
+static inline void init_blit_fx(s32 player, s32 slot, s32 mode)
+{
+    lbl_80284878[player][slot].mode = mode;
+    lbl_80284878[player][slot].timer = 0;
+}
+
+static inline void set_selected_blit(s32 player)
+{
+    init_blit_fx(player, 2, 5);
+    mbBlitInit3414(lbl_80284878[player][2].handle, 0);
+    MBBlitSetAlpha(lbl_80284878[player][2].handle, 0xFF);
+    init_blit_fx(player, 3, 7);
+    init_blit_fx(player, 6, 1);
+    init_blit_fx(player, 5, 1);
+}
+
+/* The character is chosen: go on with a hidden character, or to the class picker.
+ * The blit calls are the ones of set_selected_blit; calling it here does not match. */
+static inline void player_selected(u8* pl)
+{
+    if (set_hidden_player(pl) != 0) {
+        s32 player = *(s32*)pl;
+
+        init_player_change(player, ((Player*)pl)->character);
+        init_blit_fx(player, 2, 5);
+        mbBlitInit3414(lbl_80284878[player][2].handle, 0);
+        MBBlitSetAlpha(lbl_80284878[player][2].handle, 0xFF);
+        init_blit_fx(player, 3, 7);
+        init_blit_fx(player, 6, 1);
+        init_blit_fx(player, 5, 1);
+    } else {
+        ((Player*)pl)->respawn_char = LimitSeltype(pl, ((Player*)pl)->character, 0);
+        ((Player*)pl)->motion_state = 4;
+    }
+}
+
+/* The first eight classes are always there, the others have to be unlocked. */
+static inline s32 useable_class(u8* pl, s32 type)
+{
+    if (type < 8) {
+        return 1;
+    }
+    if (*(u16*)(pl + offsetof(Player, save.name) + offsetof(P_SAVE_HEAD, class_unlock)) & (1 << (type - 8))) {
+        return 1;
+    }
+    return 0;
+}
+
+/* Clamp/wrap a class-selection index into the valid range for the current
+ * select mode, skipping classes that are locked.  The guard below is the
+ * class-16 case of the same `1 << (class - 8)` P_SAVE_HEAD.class_unlock test
+ * the rest of this TU uses: 0x100 == 1 << (16 - 8). */
+static s32 LimitSeltype(u8* player, s32 idx, s32 step)
+{
+    int flag;
+    if (gDemoMode != 0) {
+        if (idx < 4) {
+            idx = 7;
+        } else if (idx > 7) {
+            idx = 4;
+        }
+    } else {
+        flag = 0;
+        while (flag == 0) {
+            if (idx > 16) {
+                idx = 0;
+            }
+            if (idx < 0) {
+                idx = 16;
+            }
+            flag = 1;
+            if (idx == 16 &&
+                (*(u16*)(player + offsetof(Player, save.name) +
+                         offsetof(P_SAVE_HEAD, class_unlock)) & 0x100) == 0) {
+                idx += step;
+                flag = 0;
+            }
+        }
+    }
+    return idx;
+}
+
+/* Top-level select state machine (invoked from gamemain / attract).
+ * Returns 1 once every pad has sat idle long enough to leave the screen. */
+s32 do_player_select(void)
+{
+    /* Reproduces the original frame size. It stands for locals that were not
+     * recovered; what they were is not known. */
+    u8 unused[60];
+    SelPage* page = (SelPage*)lbl_80121688;
+    s32 allIdle = 1;
+    s32 anySelecting = 0;
+    s32 servedMask = 0;
+    s32 i;
+    u8* pl;
+    s32 choice;
+    s32 ch;
+
+    if (lbl_80344BB0 > 0) {
+        lbl_80344BB0--;
+        if (lbl_80344BB0 == 0) {
+            AudioSelect(1);
+        } else {
+            DrawGlowText(1.0f, 0x154, 0x104, "Loading...");
+        }
+    }
+    lbl_803445DC = 1;
+    new_menu_accept(-1, 1);
+
+    StartNewPlayers();
+    setup_vmu_entries();
+
+    pl = (u8*)gPlayers;
+    for (i = 4; i != 0; i--, pl += sizeof(Player)) {
+        switch (*(s32*)(pl + offsetof(Player, state))) {
+        case 2:
+            anySelecting = 1;
+            allIdle = 0;
+            break;
+        case 3:
+            anySelecting = 1;
+            break;
+        }
+    }
+    if (lbl_80344824 == 0) {
+        lbl_80344BA8 = 1;
+    }
+    if (anySelecting) {
+        for (i = 0; i < 4; i++) {
+            if (serve_blits(i) != 0) {
+                servedMask |= 1 << i;
+            }
+        }
+        if (servedMask != 0) {
+            allIdle = 0;
+        }
+    } else {
+        hide_select_blits(-1, 1);
+    }
+    if (lbl_80344BB4 > 0) {
+        lbl_80344BB4 -= gClockStepTicks;
+        if (lbl_80344BB4 < 0) {
+            lbl_80344BB4 = 0;
+        }
+    }
+
+    pl = (u8*)gPlayers;
+    for (i = 0; i < 4; i++, pl += sizeof(Player)) {
+        s32 costume = *(s32*)(pl + offsetof(Player, class_id));
+        s32 st;
+        u8* menu;
+        s32 act;
+
+        if (lbl_80344BB0 != 0) {
+            allIdle = 0;
+            continue;
+        }
+        if (lbl_80344BA8 != 0) {
+            continue;
+        }
+        st = *(s32*)(pl + offsetof(Player, state));
+        switch (st) {
+        case 2:
+            switch (*(int*)(pl + offsetof(Player, motion_state))) {
+            case 0: /* top select menu */
+                *(s32*)(pl + offsetof(Player, motion_state_save)) = *(s32*)(pl + offsetof(Player, motion_state));
+                if (gControllerButtons & 4) {
+                    *(s32*)(pl + offsetof(Player, state)) = 3;
+                    strcpy((char*)(pl + offsetof(Player, save.name)), "JOE");
+                } else {
+                    menu = (u8*)page + i * sizeof(SelMenu);
+                    act = ((SelPage*)menu)->menus[0].m.active;
+                    menu += offsetof(SelPage, menus);
+                    if (act == 0) {
+                        setup_sel_menu(i, 0);
+                        if (vmu_directory_exists() >= 2 && saveExists() != 0) {
+                            SelSetChoice(menu, 1001);
+                        }
+                    }
+                    show_optmenu(menu);
+                    choice = do_optmenu(menu, 1);
+                    do_sel_menu_8008E4F4(i, 0);
+                    switch (choice) {
+                    case -1:
+                        remove_optmenu(menu);
+                        if ((lbl_80344824 & ~(1 << i)) != 0) {
+                            abort_player(i);
+                        } else {
+                            clear_player(i, 1);
+                            lbl_80344BA8 = 1;
+                        }
+                        break;
+                    case 1000:
+                        remove_optmenu(menu);
+                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
+                        *(s32*)(pl + offsetof(Player, motion_state)) = 3;
+                        AudioCursorSelect();
+                        break;
+                    case 1001:
+                        remove_optmenu(menu);
+                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
+                        *(s32*)(pl + offsetof(Player, motion_state)) = 5;
+                        AudioCursorSelect();
+                        break;
+                    }
+                }
+                break;
+            case 1: { /* load/save menu */
+                *(s32*)(pl + offsetof(Player, motion_state_save)) = *(s32*)(pl + offsetof(Player, motion_state));
+                menu = (u8*)page + i * sizeof(SelMenu);
+                act = ((SelPage*)menu)->menus[0].m.active;
+                menu += offsetof(SelPage, menus);
+                if (act == 0) {
+                    setup_sel_menu(i, 1);
+                    if (vmu_directory_exists() < 2 || saveExists() == 0) {
+                        SelSetChoice(menu, 1005);
+                    }
+                    if (lbl_803448AC == 8 && lbl_803448A8 == 3) {
+                        SelSetInactive(menu, 1003);
+                        SelSetInactive(menu, 1001);
+                        SelSetInactive(menu, 1004);
+                    }
+                }
+                show_optmenu(menu);
+                choice = do_optmenu(menu, 1);
+                do_sel_menu_8008E4F4(i, 1);
+                switch (choice) {
+                case 1005:
+                    AudioCursorSelect();
+                    remove_optmenu(menu);
+                    *(s32*)(pl + offsetof(Player, state)) = 3;
+                    break;
+                case 1002:
+                    remove_optmenu(menu);
+                    *(s32*)(pl + offsetof(Player, motion_state)) = 10;
+                    break;
+                case 1001:
+                    remove_optmenu(menu);
+                    if (*(s8*)(pl + offsetof(Player, save.name) +
+                              offsetof(P_SAVE_HEAD, saved)) != 0) {
+                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
+                    } else {
+                        *(s32*)(pl + offsetof(Player, sel_step)) = 0;
+                    }
+                    *(s32*)(pl + offsetof(Player, motion_state)) = 5;
+                    break;
+                case 1003: /* resume character */
+                    remove_optmenu(menu);
+                    player_selected(pl);
+                    break;
+                case 1004: /* change character */
+                    remove_optmenu(menu);
+                    if (*(s8*)(pl + offsetof(Player, save.name) +
+                              offsetof(P_SAVE_HEAD, saved)) != 0) {
+                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
+                    } else {
+                        *(s32*)(pl + offsetof(Player, sel_step)) = 0;
+                    }
+                    *(s32*)(pl + offsetof(Player, motion_state)) = 2;
+                    break;
+                case -1:
+                    break;
+                }
+                break;
+            }
+            case 2: /* change-character confirm */
+                switch (*(s32*)(pl + offsetof(Player, sel_step))) {
+                case 0:
+                    menu = (u8*)page + i * sizeof(SelMenu);
+                    act = ((SelPage*)menu)->menus[0].m.active;
+                    menu += offsetof(SelPage, menus);
+                    if (act == 0) {
+                        setup_sel_menu(i, 15);
+                    }
+                    show_optmenu(menu);
+                    choice = do_optmenu(menu, 1);
+                    do_sel_menu_8008E4F4(i, 4);
+                    switch (choice) {
+                    case -1:
+                    case 1007:
+                        remove_optmenu(menu);
+                        *(s32*)(pl + offsetof(Player, motion_state)) = 1;
+                        break;
+                    case 1006:
+                        remove_optmenu(menu);
+                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
+                        break;
+                    }
+                    break;
+                case 1:
+                default:
+                    if ((lbl_80344824 & ~(1 << i)) != 0) {
+                        abort_player(i);
+                    } else {
+                        clear_player(i, 1);
+                        lbl_80344BA8 = 1;
+                    }
+                    break;
+                }
+                break;
+            case 5: /* pick a memory card (load) */
+                switch (*(s32*)(pl + offsetof(Player, sel_step))) {
+                case 0:
+                    menu = (u8*)page + i * sizeof(SelMenu);
+                    act = ((SelPage*)menu)->menus[0].m.active;
+                    menu += offsetof(SelPage, menus);
+                    if (act == 0) {
+                        setup_sel_menu(i, 15);
+                    }
+                    show_optmenu(menu);
+                    switch (do_optmenu(menu, 1)) {
+                    case -1:
+                    case 1007:
+                        remove_optmenu(menu);
+                        *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
+                        break;
+                    case 1006:
+                        remove_optmenu(menu);
+                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
+                        break;
+                    }
+                    do_sel_menu_8008E4F4(i, 5);
+                    break;
+                }
+                if (*(s32*)(pl + offsetof(Player, sel_step)) != 0) {
+                    menu = (u8*)page + i * sizeof(SelMenu);
+                    act = ((SelPage*)menu)->menus[0].m.active;
+                    menu += offsetof(SelPage, menus);
+                    if (act == 0) {
+                        setup_sel_menu(i, 5);
+                    }
+                    *(s32*)(menu + offsetof(OptMenuLayout, num_items)) = 0;
+                    show_optmenu(menu);
+                    choice = do_optmenu(menu, 1);
+                    if (vmu_directory_exists() <= 0) {
+                        choice = -1;
+                    }
+                    do_sel_menu_8008E4F4(i, 5);
+                    switch (choice) {
+                    case -1:
+                        remove_optmenu(menu);
+                        *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
+                        break;
+                    default:
+                        if (choice >= 1000) {
+                            s32 r;
+                            set_directory_refresh_flags(-1);
+                            remove_optmenu(menu);
+                            *(s32*)(pl + offsetof(Player, sel_card_chan)) = choice - 1000;
+                            *(s32*)(pl + offsetof(Player, sel_card_slot)) = 0;
+                            r = setup_file_entries(pl, 1);
+                            if (r == -1) {
+                                if (vmu_formating(pl)) {
+                                    *(s32*)(pl + offsetof(Player, motion_state)) = 5;
+                                } else {
+                                    *(s32*)(pl + offsetof(Player, motion_state)) = 6;
+                                }
+                                *(s32*)(pl + offsetof(Player, sel_step)) = 0;
+                            } else if (r <= 0) {
+                                *(s32*)(pl + offsetof(Player, motion_state)) = 7;
+                                *(s32*)(pl + offsetof(Player, sel_step)) = 1;
+                            } else {
+                                *(s32*)(pl + offsetof(Player, motion_state)) = 8;
+                            }
+                        }
+                        break;
+                    }
+                }
+                break;
+            case 7: /* "no files" notice */
+                do_sel_menu_8008E4F4(i, 7);
+                *(s32*)(pl + offsetof(Player, sel_step)) += gFrameTicks;
+                if (*(s32*)(pl + offsetof(Player, sel_step)) >= 0x78) {
+                    *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
+                    *(s32*)(pl + offsetof(Player, sel_step)) = 0;
+                }
+                break;
+            case 8: /* pick a save file (load) */
+                menu = (u8*)page + i * sizeof(SelMenu);
+                act = ((SelPage*)menu)->menus[0].m.active;
+                menu += offsetof(SelPage, menus);
+                if (act == 0) {
+                    setup_sel_menu(i, 8);
+                }
+                *(s32*)(menu + offsetof(OptMenuLayout, num_items)) = 0;
+                show_optmenu(menu);
+                choice = do_optmenu(menu, 1);
+                if (((s32 (*)[1])&lbl_80344A14)[((Player*)pl)->sel_card_chan][((Player*)pl)->sel_card_slot] != 1 ||
+                    ((s32 (*)[1])&lbl_80344A18)[((Player*)pl)->sel_card_chan][((Player*)pl)->sel_card_slot] != 3) {
+                    choice = -1;
+                }
+                setup_file_entries(pl, 0);
+                do_sel_menu_8008E4F4(i, 8);
+                switch (choice) {
+                case -1:
+                    remove_optmenu(menu);
+                    *(s32*)(pl + offsetof(Player, motion_state)) = 5;
+                    break;
+                default:
+                    if (choice >= 1000 &&
+                        verify_vmu_file_ok(pl, choice - 1000) != 0) {
+                        remove_optmenu(menu);
+                        *(s32*)(pl + offsetof(Player, motion_state)) = 9;
+                        *(s32*)(pl + offsetof(Player, sel_save_file)) = choice - 1000;
+                        *(s32*)(pl + offsetof(Player, sel_file_cursor)) = choice - 1000;
+                        *(s32*)(pl + offsetof(Player, sel_step)) = 0;
+                    }
+                    break;
+                }
+                break;
+            case 9: { /* load-file progress */
+                s32 t = *(s32*)(pl + offsetof(Player, sel_step));
+                switch (t) {
+                case 0:
+                case 1:
+                case 2:
+                    if (fn_80055F68(0, 0) != 0) {
+                        *(s32*)(pl + offsetof(Player, sel_step)) += 1;
+                    }
+                    break;
+                case 3:
+                    if (PlayerLoadSaveFile(i, *(s32*)(pl + offsetof(Player, sel_save_file))) != 0) {
+                        *(s32*)(pl + offsetof(Player, sel_step)) += 1;
+                    } else {
+                        *(s32*)(pl + offsetof(Player, sel_step)) = -1;
+                    }
+                    break;
+                default:
+                    if (t >= 0) {
+                        *(s32*)(pl + offsetof(Player, sel_step)) += gFrameTicks;
+                        if (*(s32*)(pl + offsetof(Player, sel_step)) >= 0x78) {
+                            player_selected(pl);
+                            *(s32*)(pl + offsetof(Player, intower)) = 1;
+                            *(s32*)(pl + offsetof(Player, sel_step)) = -1;
+                        }
+                    } else {
+                        *(s32*)(pl + offsetof(Player, sel_step)) -= gFrameTicks;
+                        if (*(s32*)(pl + offsetof(Player, sel_step)) <= -0x78) {
+                            *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
+                            *(s32*)(pl + offsetof(Player, sel_step)) = -1;
+                        }
+                    }
+                    break;
+                }
+                do_sel_menu_8008E4F4(i, 9);
+                break;
+            }
+            case 10: /* pick a memory card (save) */
+                menu = (u8*)page + i * sizeof(SelMenu);
+                act = ((SelPage*)menu)->menus[0].m.active;
+                menu += offsetof(SelPage, menus);
+                if (act == 0) {
+                    setup_sel_menu(i, 10);
+                }
+                *(s32*)(menu + offsetof(OptMenuLayout, num_items)) = 0;
+                show_optmenu(menu);
+                choice = do_optmenu(menu, 1);
+                if (vmu_directory_exists() <= 0) {
+                    choice = -1;
+                }
+                do_sel_menu_8008E4F4(i, 10);
+                switch (choice) {
+                case -1:
+                    remove_optmenu(menu);
+                    *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
+                    break;
+                default:
+                    if (choice >= 1000) {
+                        s32 r;
+                        set_directory_refresh_flags(-1);
+                        remove_optmenu(menu);
+                        *(s32*)(pl + offsetof(Player, sel_card_chan)) = choice - 1000;
+                        *(s32*)(pl + offsetof(Player, sel_card_slot)) = 0;
+                        r = setup_file_entries(pl, 1);
+                        if (r == -2) {
+                            remove_optmenu(menu);
+                            *(s32*)(pl + offsetof(Player, motion_state)) = 10;
+                        } else if (r == -1) {
+                            if (vmu_formating(pl)) {
+                                *(s32*)(pl + offsetof(Player, motion_state)) = 10;
+                            } else {
+                                *(s32*)(pl + offsetof(Player, motion_state)) = 11;
+                            }
+                            *(s32*)(pl + offsetof(Player, sel_step)) = 0;
+                        } else if (r == 0) {
+                            if (vmu_formating(pl)) {
+                                *(s32*)(pl + offsetof(Player, motion_state)) = 10;
+                            } else {
+                                *(s32*)(pl + offsetof(Player, motion_state)) = 12;
+                            }
+                            *(s32*)(pl + offsetof(Player, sel_step)) = 0;
+                        } else {
+                            *(s32*)(pl + offsetof(Player, motion_state)) = 13;
+                        }
+                    }
+                    break;
+                }
+                break;
+            case 6:  /* mount / create-file confirm + progress */
+            case 11:
+            case 12: {
+                s32 t = *(s32*)(pl + offsetof(Player, sel_step));
+                switch (t) {
+                case 0:
+                    menu = (u8*)page + i * sizeof(SelMenu);
+                    act = ((SelPage*)menu)->menus[0].m.active;
+                    menu += offsetof(SelPage, menus);
+                    if (act == 0) {
+                        setup_sel_menu(i, 15);
+                    }
+                    show_optmenu(menu);
+                    choice = do_optmenu(menu, 1);
+                    if (*(s32*)((u8*)&lbl_80344A14 +
+                                *(s32*)(pl + offsetof(Player, sel_card_chan)) * 4 +
+                                *(s32*)(pl + offsetof(Player, sel_card_slot)) * 4) != 1) {
+                        choice = -1;
+                    }
+                    if (setup_file_entries(pl, 1) > 0) {
+                        choice = -1;
+                    }
+                    if (vmu_formating(pl)) {
+                        choice = -1;
+                    }
+                    switch (choice) {
+                    case -1:
+                    case 1007:
+                        remove_optmenu(menu);
+                        if (*(s32*)(pl + offsetof(Player, motion_state)) == 6) {
+                            *(s32*)(pl + offsetof(Player, motion_state)) = 5;
+                            *(s32*)(pl + offsetof(Player, sel_step)) = 1;
+                        } else {
+                            *(s32*)(pl + offsetof(Player, motion_state)) = 10;
+                        }
+                        break;
+                    case 1006:
+                        remove_optmenu(menu);
+                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
+                        break;
+                    }
+                    break;
+                case 1:
+                case 2:
+                    if (fn_80055F68(0, 0) != 0) {
+                        *(s32*)(pl + offsetof(Player, sel_step)) += 1;
+                    }
+                    break;
+                case 3: {
+                    s32 ok;
+                    if (*(int*)(pl + offsetof(Player, motion_state)) == 6) {
+                        ok = saveMount(*(s32*)(pl + offsetof(Player, sel_card_chan)),
+                                       *(s32*)(pl + offsetof(Player, sel_card_slot)), 1);
+                        if (ok < 0) {
+                            ok = 0;
+                        }
+                    } else {
+                        if (*(int*)(pl + offsetof(Player, motion_state)) == 12 &&
+                            saveGetFreeBytes(*(s32*)(pl + offsetof(Player, sel_card_chan)),
+                                             *(s32*)(pl + offsetof(Player, sel_card_slot))) <
+                                lbl_80344BB8) {
+                            *(s32*)(pl + offsetof(Player, sel_step)) = 1000;
+                            goto serve6;
+                        }
+                        ok = MemCardCreateGaunt(*(s32*)(pl + offsetof(Player, sel_card_chan)),
+                                                *(s32*)(pl + offsetof(Player, sel_card_slot)));
+                    }
+                    if (ok != 0) {
+                        *(s32*)(pl + offsetof(Player, sel_step)) += 1;
+                    } else {
+                        *(s32*)(pl + offsetof(Player, sel_step)) = -1;
+                    }
+                    break;
+                }
+                default:
+                    if (t >= 1000) {
+                        *(s32*)(pl + offsetof(Player, sel_step)) += gFrameTicks;
+                        if (*(s32*)(pl + offsetof(Player, sel_step)) >= 0x460) {
+                            *(s32*)(pl + offsetof(Player, sel_step)) = 0;
+                            *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
+                        }
+                    } else if (t >= 0) {
+                        *(s32*)(pl + offsetof(Player, sel_step)) += gFrameTicks;
+                        if (*(s32*)(pl + offsetof(Player, sel_step)) >= 0x78) {
+                            if (*(s32*)(pl + offsetof(Player, motion_state)) == 6) {
+                                *(s32*)(pl + offsetof(Player, motion_state)) = 5;
+                                *(s32*)(pl + offsetof(Player, sel_step)) = 1;
+                            } else {
+                                *(s32*)(pl + offsetof(Player, motion_state)) = 13;
+                                setup_file_entries(pl, 1);
+                                *(s32*)(pl + offsetof(Player, sel_step)) = 0;
+                            }
+                        }
+                    } else {
+                        *(s32*)(pl + offsetof(Player, sel_step)) -= gFrameTicks;
+                        if (*(s32*)(pl + offsetof(Player, sel_step)) <= -0x78) {
+                            *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
+                            *(s32*)(pl + offsetof(Player, sel_step)) = 0;
+                        }
+                    }
+                    break;
+                }
+                serve6:
+                if (*(s32*)(pl + offsetof(Player, motion_state)) == 11) {
+                    do_sel_menu_8008E4F4(i, 11);
+                } else if (*(s32*)(pl + offsetof(Player, motion_state)) == 6) {
+                    do_sel_menu_8008E4F4(i, 6);
+                } else {
+                    do_sel_menu_8008E4F4(i, 12);
+                }
+                break;
+            }
+            case 13: /* pick a save slot (save target) */
+                menu = (u8*)page + i * sizeof(SelMenu);
+                act = ((SelPage*)menu)->menus[0].m.active;
+                menu += offsetof(SelPage, menus);
+                if (act == 0) {
+                    setup_sel_menu(i, 13);
+                }
+                show_optmenu(menu);
+                setup_file_entries(pl, 1);
+                choice = do_optmenu(menu, 1);
+                if (vmu_directory_exists() <= 0) {
+                    choice = -1;
+                }
+                do_sel_menu_8008E4F4(i, 13);
+                switch (choice) {
+                case -1:
+                    remove_optmenu(menu);
+                    *(s32*)(pl + offsetof(Player, motion_state)) = 10;
+                    break;
+                default:
+                    if (choice >= 1000 && lbl_80344BB4 == 0) {
+                        remove_optmenu(menu);
+                        *(s32*)(pl + offsetof(Player, motion_state)) = 14;
+                        *(s32*)(pl + offsetof(Player, sel_save_file)) = choice - 1000;
+                        *(s32*)(pl + offsetof(Player, sel_file_cursor)) = choice - 1000;
+                        *(s32*)(pl + offsetof(Player, sel_step)) = 0;
+                        lbl_80344BB4 = 0x1E;
+                    }
+                    break;
+                }
+                break;
+            case 14: { /* write-file progress */
+                s32 t = *(s32*)(pl + offsetof(Player, sel_step));
+                switch (t) {
+                case 0:
+                    if (*(s32*)(lbl_80274578 + *(s32*)(pl + offsetof(Player, sel_card_chan)) * 132 +
+                                *(s32*)(pl + offsetof(Player, sel_card_slot)) * 132 +
+                                *(s32*)(pl + offsetof(Player, sel_save_file)) * 16) < 0) {
+                        *(s32*)(pl + offsetof(Player, sel_step)) = 1;
+                    } else {
+                        menu = (u8*)page + i * sizeof(SelMenu);
+                        act = ((SelPage*)menu)->menus[0].m.active;
+                        menu += offsetof(SelPage, menus);
+                        if (act == 0) {
+                            setup_sel_menu(i, 15);
+                        }
+                        show_optmenu(menu);
+                        switch (do_optmenu(menu, 1)) {
+                        case -1:
+                        case 1007:
+                            remove_optmenu(menu);
+                            *(s32*)(pl + offsetof(Player, motion_state)) = 13;
+                            *(s32*)(pl + offsetof(Player, sel_file_cursor)) = -1;
+                            break;
+                        case 1006:
+                            remove_optmenu(menu);
+                            *(s32*)(pl + offsetof(Player, sel_step)) = 1;
+                            break;
+                        }
+                    }
+                    break;
+                case 1:
+                case 2:
+                    if (fn_80055F68(0, 0) != 0) {
+                        *(s32*)(pl + offsetof(Player, sel_step)) += 1;
+                    }
+                    break;
+                case 3:
+                    if (PlayerWriteSaveFile(i, *(s32*)(pl + offsetof(Player, sel_save_file))) != 0) {
+                        *(s32*)(pl + offsetof(Player, sel_step)) += 1;
+                        add_vmu_file(*(s32*)(pl + offsetof(Player, sel_card_chan)),
+                                     *(s32*)(pl + offsetof(Player, sel_card_slot)),
+                                     *(s32*)(pl + offsetof(Player, sel_save_file)),
+                                     (char*)(pl + offsetof(Player, save.name)),
+                                     *(u16*)(pl + 0xA8E), *(s32*)(pl + offsetof(Player, character)));
+                    } else {
+                        *(s32*)(pl + offsetof(Player, sel_step)) = -1;
+                    }
+                    break;
+                default:
+                    if (t >= 0) {
+                        *(s32*)(pl + offsetof(Player, sel_step)) += gFrameTicks;
+                        if (*(s32*)(pl + offsetof(Player, sel_step)) >= 0x78) {
+                            *(s32*)(pl + offsetof(Player, sel_step)) = 0;
+                            *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
+                            setup_sel_menu(i, *(s32*)(pl + offsetof(Player, motion_state)));
+                            menu = (u8*)page + i * sizeof(SelMenu);
+                            menu += offsetof(SelPage, menus);
+                            SelSetChoice(menu, 1005);
+                        }
+                    } else {
+                        *(s32*)(pl + offsetof(Player, sel_step)) -= gFrameTicks;
+                        if (*(s32*)(pl + offsetof(Player, sel_step)) <= -0x78) {
+                            *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
+                            *(s32*)(pl + offsetof(Player, sel_step)) = 0;
+                        }
+                    }
+                    break;
+                }
+                do_sel_menu_8008E4F4(i, 14);
+                break;
+            }
+            case 3: /* name entry */
+                switch (*(s32*)(pl + offsetof(Player, sel_step))) {
+                case 0:
+                case 1:
+                    InitGetName(i);
+                    *(s32*)(pl + offsetof(Player, sel_step)) = 2;
+                    break;
+                }
+                if (DoGetName(i) != 0) {
+                    player_selected(pl);
+                    ((Player*)pl)->save_backup = ((Player*)pl)->save;
+                }
+                choice = do_optmenu((u8*)page->menus + i * sizeof(SelMenu), 0);
+                do_sel_menu_8008E4F4(i, 2);
+                switch (choice) {
+                case -1:
+                    *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
+                    break;
+                }
+                break;
+            case 4: { /* class / costume pick */
+                s32 sel = *(s32*)(pl + offsetof(Player, respawn_char));
+                s32 moved = 0;
+                s32 step = 0;
+                char* texname;
+
+                menu = (u8*)page + i * sizeof(SelMenu);
+                menu += offsetof(SelPage, menus);
+                choice = do_optmenu(menu, 0);
+                do_sel_menu_8008E4F4(i, 3);
+                switch (choice) {
+                case 7:
+                    costume++;
+                    if (costume >= 4) {
+                        costume = 0;
+                    }
+                    moved = 1;
+                    break;
+                case 8:
+                    costume--;
+                    if (costume < 0) {
+                        costume = 3;
+                    }
+                    moved = 1;
+                    break;
+                case 3:
+                    step = -1;
+                    moved = 1;
+                    break;
+                case 4:
+                    step = 1;
+                    moved = 1;
+                    break;
+                case -1:
+                    *(s32*)(pl + offsetof(Player, motion_state)) = *(s32*)(pl + offsetof(Player, motion_state_save));
+                    if (*(s32*)(pl + offsetof(Player, motion_state)) == 0) {
+                        new_player(i);
+                    }
+                    mbBlitInit3414(lbl_80284878[i][3].handle, 1);
+                    break;
+                }
+                sel += step;
+                if (!(moved == 0 && sel == *(s32*)(pl + offsetof(Player, respawn_char)) &&
+                      *(s32*)(pl + offsetof(Player, prev_state)) == 2)) {
+                    *(s32*)(pl + offsetof(Player, prev_state)) = 2;
+                    sel = LimitSeltype(pl, sel, step);
+                    if (sel != 16) {
+                        LoadPlyrData(i, sel, 0);
+                    }
+                    if (moved != 0 || sel != *(s32*)(pl + offsetof(Player, respawn_char))) {
+                        if (useable_class(pl, *(s32*)(pl + offsetof(Player, respawn_char)))) {
+                            texname = lbl_80120104[*(s32*)(pl + offsetof(Player, class_id))];
+                        } else {
+                            texname = "shadw";
+                        }
+                        AudioCursorChar();
+                        if (*(s32*)(pl + offsetof(Player, respawn_char)) == 16) {
+                            setup_tex(i, 4, 0, 0, "S12_SUM");
+                        } else {
+                            setup_tex(i, 4, 0, 0, "S12_%s_%s",
+                                      lbl_801200B0[*(s32*)(pl + offsetof(Player, respawn_char))],
+                                      texname);
+                        }
+                        init_blit_fx(i, 4, 2);
+                        if (serve_blits(i) != 0) {
+                            servedMask |= 1 << i;
+                        }
+                    }
+                    *(s32*)(pl + offsetof(Player, respawn_char)) = sel;
+                    *(s32*)(pl + offsetof(Player, class_id)) = costume;
+                }
+                if (new_menu_accept(i, 0) != 0) {
+                    if (useable_class(pl, *(s32*)(pl + offsetof(Player, respawn_char)))) {
+                        AudioCursorSelect();
+                        if (*(s32*)(pl + offsetof(Player, intower)) != 0) {
+                            s32 wflag = 1;
+                            change_player(i, *(s32*)(pl + offsetof(Player, respawn_char)));
+                            *(s32*)(pl + offsetof(Player, intower)) = 1;
+                            *(s32*)(pl + offsetof(Player, motion_state)) = 1;
+                            setup_sel_menu(i, *(s32*)(pl + offsetof(Player, motion_state)));
+                            SelSetChoice(menu, 1005);
+                            setup_tex(i, 2, 0, 0, "S12_WEAP_%s",
+                                      lbl_801200B0[*(s32*)(pl + offsetof(Player, respawn_char)) & 7]);
+                            mbBlitProject(lbl_80284878[i][2].handle, -1, 320);
+                            if (*(s32*)(pl + offsetof(Player, respawn_char)) == 16 ||
+                                *(u32*)(pl + offsetof(Player, hidden_code)) != 0) {
+                                wflag = 0;
+                            }
+                            if (*(s32*)(pl + offsetof(Player, exp)) == 0) {
+                                AudioWelcomeBack(i, wflag);
+                            } else {
+                                AudioWelcome(i, wflag);
+                            }
+                        } else {
+                            init_player_change(i, *(s32*)(pl + offsetof(Player, respawn_char)));
+                        }
+                        set_selected_blit(i);
+                    } else {
+                        AudioBuzzer();
+                    }
+                }
+                break;
+            }
+
+            }
+
+            if (*(s32*)(pl + offsetof(Player, state)) == 2) {
+                update_class_spec(i);
+                update_class_attr(i);
+            }
+            break;
+        case 3: /* character locked in */
+            if (allIdle == 0 && !(servedMask & (1 << i))) {
+                s32 nx = -(page->xpos[i] + 64);
+                DrawTextKeepScale(1.2f, nx, 0x8E, 0, 0xFFFFFF,
+                                  "Press START");
+                DrawTextKeepScale(1.2f, nx, 0x9A, 0, 0xFFFFFF,
+                                  "to Save/Load");
+                DrawTextKeepScale(1.2f, nx, 0xA6, 0, 0xFFFFFF,
+                                  "or Change");
+                DrawTextKeepScale(1.2f, nx, 0xB2, 0, 0xFFFFFF,
+                                  "Character");
+                if (PlayerControl[i].edges & 0x40000) {
+                    *(s32*)(pl + offsetof(Player, state)) = 2;
+                    *(s32*)(pl + offsetof(Player, motion_state)) = 1;
+                    *(s32*)(pl + offsetof(Player, motion_state_save)) = 1;
+                }
+            }
+            ch = *(s32*)(pl + offsetof(Player, character));
+            if (ch == 2 &&
+                *(char**)(pl + offsetof(Player, hidden_code)) == player_sumner_desc) {
+                setup_tex(i, 8, 0, 0, "SUM_NAME");
+            } else {
+                setup_tex(i, 8, 0, 0, "%s_NAME", lbl_801200B0[ch]);
+            }
+            break;
+        case 1:
+            break;
+        default:
+            init_blit_fx(i, 2, 1);
+            break;
+        }
+    }
+
+    if (gGameMode == MG_PLAYER_SELECT) {
+        s32 r = ShowLoading();
+        if (r == 0) {
+            if (allIdle != 0 || lbl_80344BA8 != 0) {
+                DrawGlowText(1.0f, -0x100, 0xEA, "Loading...");
+                WritePlayerInfo(-1);
+            }
+            allIdle = 0;
+        } else if (lbl_803448AC == 8 && lbl_803448A8 == 3) {
+            if (allIdle != 0 || lbl_80344BA8 != 0) {
+                EndTower();
+                for (i = 0; i < 4; i++) {
+                    abort_player(i);
+                }
+                init_attract_mode(0x8000);
+                lbl_803445DC = 0;
+                return 0;
+            }
+        } else if (lbl_80344BA8 != 0) {
+            lbl_803445DC = 0;
+            init_titlescreen();
+        }
+    }
+    if (allIdle != 0) {
+        lbl_80344BAC++;
+    } else {
+        lbl_80344BAC = 0;
+    }
+    if (lbl_80344BAC > 8) {
+        lbl_803445DC = 0;
+        return 1;
+    }
+    return 0;
+}
+
+s32 GetBossBeatFlag(s32 boss)
+{
+    int i;
+    for (i = 0; i < 13; i++) {
+        if (boss == bossRuneReqTable[i].boss) {
+            return bossRuneReqTable[i].beatFlag;
+        }
+    }
+    return 0;
+}
+
+/* Boss-requirement getters: linear-search a 12-entry, 0x24-byte table keyed on
+ * the boss id in entry[0]; return a field of the matching entry (0 if none). */
+s32 GetBossNumRunes(s32 boss)
+{
+    int i;
+    for (i = 0; i < 13; i++) {
+        if (boss == bossRuneReqTable[i].boss) {
+            return bossRuneReqTable[i].numRunes;
+        }
+    }
+    return 0;
+}
+
+/* ============================================================
+ * NonMatching stubs.
+ * ============================================================ */
+
+void reset_sel_menu(void)
+{
+    lbl_80344B80 = 0;
+    lbl_80344B7C = 0;
 }
