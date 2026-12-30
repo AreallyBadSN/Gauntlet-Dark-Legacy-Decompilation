@@ -526,7 +526,7 @@ config.libs = [
             Object(NonMatching, "game/ui/select.c",
                    cflags=cflags_demo + ["-inline auto,deferred"]),
             Object(NonMatching, "game/ui/btext.c", cflags=cflags_demo),
-            Object(NonMatching, "game/world/btricol.c", cflags=cflags_demo),
+            Object(Matching, "game/world/btricol.c", cflags=cflags_demo),
             # Deferred compilation expands StartSpewItem and SkorneSpewItems in
             # BossSpewCoins as the target does. Definition order as on the Xbox.
             Object(Matching, "game/boss/boss.c",
