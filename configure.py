@@ -449,7 +449,8 @@ config.libs = [
         "cflags": cflags_base,
         "progress_category": "game",
         "objects": [
-            Object(NonMatching, "game/world/worldcol.c", cflags=cflags_demo),
+            Object(Matching, "game/world/worldcol.c",
+                   cflags=cflags_demo + ["-inline auto,deferred"]),
             Object(Matching, "game/anim/anim.c", cflags=cflags_demo),
             Object(Matching, "game/anim/anim_play.c", cflags=cflags_demo),
             Object(NonMatching, "game/anim/atree.c", cflags=cflags_demo),
@@ -536,7 +537,7 @@ config.libs = [
             Object(NonMatching, "game/world/camera.c", cflags=cflags_demo),
             Object(Matching, "game/game/clock.c", cflags=cflags_demo),
             Object(NonMatching, "game/game/combat.c", cflags=cflags_demo),
-            Object(NonMatching, "game/world/newcam.c", cflags=cflags_demo),
+            Object(Matching, "game/world/newcam.c", cflags=cflags_demo),
             Object(Matching, "game/world/world.c", cflags=cflags_demo),
             Object(NonMatching, "game/world/items.c", cflags=cflags_demo),
             Object(Matching, "game/world/lights.c", cflags=cflags_demo),
