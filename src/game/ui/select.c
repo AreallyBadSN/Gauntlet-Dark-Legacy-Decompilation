@@ -179,17 +179,13 @@ static u8 lbl_80284A88[0x590];        /* per-player file-entry menu table, 36B e
  * entry per BlitEntry slot, same index and same stride.  Verified entirely
  * in-TU: init_player_select's build loop and serve_blits' animate loop both
  * step j<11 with a 12-byte stride and read exactly +0x20/+0x24/+0x28 off the
- * entry; the first field is summed with the per-player x shift (*xp) before
+ * entry; the first field is summed with the per-player x shift before
  * MBCreateBlit/mbBlitCalcWidth's x argument, the second feeds the y
  * argument, and the third is float-converted into mbBlitCvtCoord/
- * mbBlitCalcWidth's scale argument.  Entries 9 and 10 are additionally
- * addressed directly (page+140.. / page+152..) alongside their matching
- * BlitEntry handles at blits+108 / blits+120.  Never cast a live pointer to
- * this type -- it exists only to feed offsetof() so the raw page/pe pointer
- * keeps its fused-immediate displacement addressing (see claim.law.
- * multifield-alias-defeats-indexed-addressing). */
+ * mbBlitCalcWidth's scale argument.  init_player_select indexes the table
+ * directly; serve_blits still uses offsetof() on its raw pointer. */
 typedef struct BlitPlacement {
-    s32 x;      /* +0x00 (page+0x20) blit x, before the per-player *xp shift */
+    s32 x;      /* +0x00 (page+0x20) blit x, before the per-player x shift */
     s32 y;      /* +0x04 (page+0x24) blit y                                  */
     s32 scale;  /* +0x08 (page+0x28) blit scale, converted to f32 at use     */
 } BlitPlacement;
@@ -771,13 +767,11 @@ void hide_select_blits(s32 arg0, s32 flag)
 
 void init_player_select(s32 mode)
 {
-    u8* page = lbl_80121688;
-    s32 i2;
-    u8* blits;
-    s32* xp;
-    u8* pl;
-    s32 initValue;
-    u8 _spare[32];
+    s32 i;
+    s32 j;
+    Player* pl;
+    u8* page = lbl_80121688; /* s32 x shift per player, then BlitPlacement[] at +32 */
+    u8 unused[32]; /* needed for the stack size, purpose unknown */
 
     AudioStopSelect();
     lbl_80344BB8 = saveFileSize();
@@ -794,35 +788,30 @@ void init_player_select(s32 mode)
         towerUpdateCurWorldObj();
         PlayersRestoreHealth();
     }
-    {
-        s32 i1;
-        pl = (u8*)gPlayers;
-        for (i1 = 0; i1 < 4; i1++, pl += 13148) {
-            if (!(lbl_80344824 & (1 << i1))) {
-                abort_player(i1);
-            }
-            *(s32*)pl = i1;
-            if (*(s32*)(pl + offsetof(Player, state)) == 4) {
-                *(s32*)(pl + offsetof(Player, state)) = 1;
-            }
-            if (mode == 2 && *(s32*)(pl + offsetof(Player, state)) == 5) {
-                *(s32*)(pl + offsetof(Player, state)) = 2;
-                *(s32*)(pl + offsetof(Player, motion_state)) = 1;
-            }
-            if (*(s32*)(pl + offsetof(Player, state)) == 1) {
-                *(s32*)(pl + offsetof(Player, state)) = 3;
-                player_store_in_save(pl);
-                remove_player_geo(i1);
-            }
+    for (i = 0, pl = gPlayers; i < 4; i++, pl++) {
+        if (!(lbl_80344824 & (1 << i))) {
+            abort_player(i);
+        }
+        pl->index = i;
+        if (pl->state == 4) {
+            pl->state = 1;
+        }
+        if (mode == 2 && pl->state == 5) {
+            pl->state = 2;
+            pl->motion_state = 1;
+        }
+        if (pl->state == 1) {
+            pl->state = 3;
+            player_store_in_save((u8*)pl);
+            remove_player_geo(i);
         }
     }
     if (mode == 0) {
         msgInit();
     }
-    initValue = 0;
-    lbl_80344BC8 = initValue;
+    lbl_80344BC8 = 0;
     init_targets();
-    lbl_80344BB0 = initValue;
+    lbl_80344BB0 = 0;
     if (mode != 0) {
         AudioSelectReset();
         lbl_80344BB0 = 4;
@@ -830,62 +819,33 @@ void init_player_select(s32 mode)
     fn_800BC418(2, -1);
     LoadTowerAndSelect();
     InitCamera(0);
-    i2 = 0;
-    new_menu_accept(-1, 1);
-    {
-        initValue = 1;
-        for (pl = (u8*)gPlayers; i2 < 4; i2++, pl += 13148) {
-            if (*(s32*)(pl + offsetof(Player, state)) == 0 &&
-                (lbl_80344824 & (initValue << i2))) {
-                new_player(i2);
-            }
+    check_active_players();
+    for (i = 0, pl = gPlayers; i < 4; i++, pl++) {
+        for (j = 0; j < 11; j++) {
+            lbl_80284878[i][j].handle =
+                (void*)MBCreateBlit(0, 0, ((BlitPlacement*)(page + 32))[j].x + ((s32*)page)[i],
+                                    ((BlitPlacement*)(page + 32))[j].y, -1, -1);
+            mbBlitInit3414(lbl_80284878[i][j].handle, 1);
+            mbBlitCvtCoord(lbl_80284878[i][j].handle,
+                           (f32)((BlitPlacement*)(page + 32))[j].scale);
+            lbl_80284878[i][j].mode = 0;
         }
-    }
-    {
-        s32 i3 = 0;
-        s32 j;
-        s32 o132 = 0;
-        s32 o4 = 0;
-        for (pl = (u8*)gPlayers; i3 < 4;
-             i3++, o132 += 132, o4 += 4, pl += 13148) {
-            s32 joff;
-            xp = (s32*)(page + o4);
-            blits = (u8*)lbl_80284878 + o132;
-            for (j = 0, joff = 0; j < 11; j++, joff += 12) {
-                u8* e = page + joff;
-                void* b;
-                s32 w = *(s32*)(e + 0x20 + offsetof(BlitPlacement, x));
-                s32 h = *(s32*)(e + 0x20 + offsetof(BlitPlacement, y));
-                w += *xp;
-                e += 32;
-                b = (void*)MBCreateBlit(0, 0, w, h, -1, -1);
-                *(void**)(blits + joff) = b;
-                mbBlitInit3414(*(void**)(blits + joff), 1);
-                mbBlitCvtCoord(*(void**)(blits + joff),
-                               (f32)((BlitPlacement *)e)->scale);
-                *(s32*)(blits + joff + offsetof(BlitEntry, mode)) = 0;
-            }
-            *(s32*)(pl + offsetof(Player, exit_dest)) = sLastWorldLevel;
-            if (!(gGameOptions.skip & 1)) {
-                setup_tex(i3, 0, 0, 0, "S1_plyr%d", i3 + 1);
-                setup_tex(i3, 1, 0, 0, "S2_plyr%d", i3 + 1);
-                setup_tex(i3, 9, 16384, 0, "S1_border");
-                setup_tex(i3, 10, 16384, 0, "S2_border");
-                update_class_spec(i3);
-            }
-            /* placement entries 9 and 10, whose BlitEntry handles sit at the
-             * matching blits+108 / blits+120 slots */
-            mbBlitCalcWidth(*(void**)(blits + 9 * sizeof(BlitEntry) +
-                                      offsetof(BlitEntry, handle)),
-                            *(s32*)(page + 140 + offsetof(BlitPlacement, x)) + *xp,
-                            *(s32*)(page + 140 + offsetof(BlitPlacement, y)),
-                            (f32)*(s32*)(page + 140 + offsetof(BlitPlacement, scale)));
-            mbBlitCalcWidth(*(void**)(blits + 10 * sizeof(BlitEntry) +
-                                      offsetof(BlitEntry, handle)),
-                            *(s32*)(page + 152 + offsetof(BlitPlacement, x)) + *xp,
-                            *(s32*)(page + 152 + offsetof(BlitPlacement, y)),
-                            (f32)*(s32*)(page + 152 + offsetof(BlitPlacement, scale)));
+        pl->exit_dest = sLastWorldLevel;
+        if (!(gGameOptions.skip & 1)) {
+            setup_tex(i, 0, 0, 0, "S1_plyr%d", i + 1);
+            setup_tex(i, 1, 0, 0, "S2_plyr%d", i + 1);
+            setup_tex(i, 9, 16384, 0, "S1_border");
+            setup_tex(i, 10, 16384, 0, "S2_border");
+            update_class_spec(i);
         }
+        mbBlitCalcWidth(lbl_80284878[i][9].handle,
+                        ((BlitPlacement*)(page + 32))[9].x + ((s32*)page)[i],
+                        ((BlitPlacement*)(page + 32))[9].y,
+                        (f32)((BlitPlacement*)(page + 32))[9].scale);
+        mbBlitCalcWidth(lbl_80284878[i][10].handle,
+                        ((BlitPlacement*)(page + 32))[10].x + ((s32*)page)[i],
+                        ((BlitPlacement*)(page + 32))[10].y,
+                        (f32)((BlitPlacement*)(page + 32))[10].scale);
     }
     if (!(gGameOptions.skip & 1)) {
         lbl_80344B90 = 0;
@@ -1496,29 +1456,6 @@ int setup_file_entries(u8* pl, s32 fromLoad)
     return -2;
 }
 
-void init_player_change(s32 idx, s32 arg1)
-{
-    Player* p = &gPlayers[idx];
-    char* saved;
-    s32 wflag;
-    BlitEntry (*row)[11];
-
-    p->state = 3;
-    p->exit_dest = other_players_next_level(idx);
-    saved = p->hidden_code;
-    change_player(idx, arg1);
-    p->hidden_code = saved;
-    setup_tex(idx, 2, 0, 0, "S12_WEAP_%s", lbl_801200B0[arg1 & 7]);
-    row = lbl_80284878;
-    mbBlitProject(row[idx][2].handle, -1, 320);
-    wflag = p->hidden_code ? 0 : 1;
-    if (p->exp == 0) {
-        AudioWelcomeBack(idx, wflag);
-    } else {
-        AudioWelcome(idx, wflag);
-    }
-}
-
 static void do_sel_menu_8008E4F4(s32 player, u32 mode)
 {
     s32* xp;
@@ -1967,6 +1904,29 @@ io_done:
     }
 }
 
+void init_player_change(s32 idx, s32 arg1)
+{
+    Player* p = &gPlayers[idx];
+    char* saved;
+    s32 wflag;
+    BlitEntry (*row)[11];
+
+    p->state = 3;
+    p->exit_dest = other_players_next_level(idx);
+    saved = p->hidden_code;
+    change_player(idx, arg1);
+    p->hidden_code = saved;
+    setup_tex(idx, 2, 0, 0, "S12_WEAP_%s", lbl_801200B0[arg1 & 7]);
+    row = lbl_80284878;
+    mbBlitProject(row[idx][2].handle, -1, 320);
+    wflag = p->hidden_code ? 0 : 1;
+    if (p->exp == 0) {
+        AudioWelcomeBack(idx, wflag);
+    } else {
+        AudioWelcome(idx, wflag);
+    }
+}
+
 static s32 LimitSeltype(u8* player, s32 idx, s32 step);
 
 /* ---- helpers that the compiler expands in do_player_select ----
@@ -2093,6 +2053,40 @@ static inline s32 useable_class(u8* pl, s32 type)
         return 1;
     }
     return 0;
+}
+
+/* Clamp/wrap a class-selection index into the valid range for the current
+ * select mode, skipping classes that are locked.  The guard below is the
+ * class-16 case of the same `1 << (class - 8)` P_SAVE_HEAD.class_unlock test
+ * the rest of this TU uses: 0x100 == 1 << (16 - 8). */
+static s32 LimitSeltype(u8* player, s32 idx, s32 step)
+{
+    int flag;
+    if (gDemoMode != 0) {
+        if (idx < 4) {
+            idx = 7;
+        } else if (idx > 7) {
+            idx = 4;
+        }
+    } else {
+        flag = 0;
+        while (flag == 0) {
+            if (idx > 16) {
+                idx = 0;
+            }
+            if (idx < 0) {
+                idx = 16;
+            }
+            flag = 1;
+            if (idx == 16 &&
+                (*(u16*)(player + offsetof(Player, save.name) +
+                         offsetof(P_SAVE_HEAD, class_unlock)) & 0x100) == 0) {
+                idx += step;
+                flag = 0;
+            }
+        }
+    }
+    return idx;
 }
 
 /* Top-level select state machine (invoked from gamemain / attract).
@@ -2922,40 +2916,6 @@ s32 do_player_select(void)
         return 1;
     }
     return 0;
-}
-
-/* Clamp/wrap a class-selection index into the valid range for the current
- * select mode, skipping classes that are locked.  The guard below is the
- * class-16 case of the same `1 << (class - 8)` P_SAVE_HEAD.class_unlock test
- * the rest of this TU uses: 0x100 == 1 << (16 - 8). */
-static s32 LimitSeltype(u8* player, s32 idx, s32 step)
-{
-    int flag;
-    if (gDemoMode != 0) {
-        if (idx < 4) {
-            idx = 7;
-        } else if (idx > 7) {
-            idx = 4;
-        }
-    } else {
-        flag = 0;
-        while (flag == 0) {
-            if (idx > 16) {
-                idx = 0;
-            }
-            if (idx < 0) {
-                idx = 16;
-            }
-            flag = 1;
-            if (idx == 16 &&
-                (*(u16*)(player + offsetof(Player, save.name) +
-                         offsetof(P_SAVE_HEAD, class_unlock)) & 0x100) == 0) {
-                idx += step;
-                flag = 0;
-            }
-        }
-    }
-    return idx;
 }
 
 s32 GetBossBeatFlag(s32 boss)
