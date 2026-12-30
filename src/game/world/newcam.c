@@ -409,7 +409,7 @@ static inline void CalcDestination(NcCamera* camera)
     s32 result;
 
     iterations = 0;
-    successes = iterations;
+    successes = 0;
     while (successes < lbl_80343CD0 && iterations < 100) {
         result = fn_8006DF34(camera);
         pbUpdateMatricies();
