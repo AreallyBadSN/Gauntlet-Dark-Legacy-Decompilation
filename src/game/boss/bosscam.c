@@ -193,7 +193,7 @@ extern const f32 lbl_80345B80;
 extern const f32 lbl_80345C28;        /* .sdata2 pooled float literal */
 
 /* trigger-camera scripting helpers */
-extern u8 lbl_8023E880[0x40];         /* .bss look-at matrix / target buffer */
+u8 lbl_8023E880[0x40];                /* .bss look-at matrix / target buffer */
 extern f32 lbl_80127D40[];            /* rotation-axis constant */
 extern const f64 lbl_80345B88;        /* base heading (radians) */
 extern void DisablePlayerControls(void);
@@ -346,10 +346,8 @@ void TriggerCameraEnd(void) {
 }
 
 void TriggerCameraActivate(s32 p1, f32* p2, f32* p3, s32 duration, s32 p5, s32 p6) {
-    u8* buf;
     f32 mtx[4];
 
-    buf = lbl_8023E880;
     if (duration >= 0) {
         lbl_803443BC = (duration != 0) ? duration * 6 : 40;
         gTriggerCameraState = 2;
@@ -365,10 +363,10 @@ void TriggerCameraActivate(s32 p1, f32* p2, f32* p3, s32 duration, s32 p5, s32 p
     lbl_803443C4 = (u8*)p1;
     YawVec3(lbl_80127D40, mtx, lbl_80345B88 - p3[1]);
     PitchVec3(mtx, mtx, p3[0]);
-    *(f32*)(buf + 48) = p2[0];
-    *(f32*)(buf + 52) = p2[1];
-    *(f32*)(buf + 56) = p2[2];
-    LookInDirection(mtx, buf);
+    *(f32*)(lbl_8023E880 + 48) = p2[0];
+    *(f32*)(lbl_8023E880 + 52) = p2[1];
+    *(f32*)(lbl_8023E880 + 56) = p2[2];
+    LookInDirection(mtx, lbl_8023E880);
     vibrators_off();
 }
 s32 CameraLimitPlayerDpos(s32 player, f32* dpos, s32 arg) {
