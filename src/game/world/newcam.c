@@ -409,7 +409,7 @@ static inline void CalcDestination(NcCamera* camera)
     s32 result;
 
     iterations = 0;
-    successes = iterations;
+    successes = 0;
     while (successes < lbl_80343CD0 && iterations < 100) {
         result = fn_8006DF34(camera);
         pbUpdateMatricies();
@@ -441,24 +441,23 @@ s32 fn_8006DC2C(NcPlayer* player, f32* pt, s32 mode) {
  * system.  The fourth plane uses the player's world position; the other three
  * use the dedicated collision origin at 0x64.
  */
+static inline void VecSub(f32* out, f32* a, f32* b) {
+    out[0] = a[0] - b[0];
+    out[1] = a[1] - b[1];
+    out[2] = a[2] - b[2];
+}
+
 s32 fn_8006DC64(NcCamera* cam, NcPlayer* player, Vec3* pt, s32 mode) {
-    u8 unused[40];
+    f32 eye[3];
+    f32 posDelta[3];
+    f32 delta[3];
     Vec3 destination;
     Vec3 collisionNormal;
     Vec3 horizontal;
     Vec3* clipPos;
-    f32* planeZ;
-    f32* planeY;
-    f32* planeX;
-    f32 cameraX;
-    f32 cameraY;
-    f32 cameraZ;
-    f32 positionDeltaX;
-    f32 positionDeltaY;
-    f32 positionDeltaZ;
-    f32 deltaX;
-    f32 deltaY;
-    f32 deltaZ;
+    f32* dir;
+    f32* attn;
+    f32 dist;
     f32 outputY;
     f32 planeDot;
     f32 moveDot;
@@ -468,45 +467,40 @@ s32 fn_8006DC64(NcCamera* cam, NcPlayer* player, Vec3* pt, s32 mode) {
     s32 result;
     s32 i;
 
-    cameraX = cam->direction.x * -cam->dist_current + cam->attention.x;
-    cameraY = cam->direction.y * -cam->dist_current + cam->attention.y;
-    cameraZ = cam->direction.z * -cam->dist_current + cam->attention.z;
-
-    positionDeltaX = player->pos[0] + pt->x;
-    positionDeltaY = player->pos[1] + pt->y;
-    positionDeltaZ = player->pos[2] + pt->z;
-    deltaX = player->clip_pos.x + pt->x;
-    deltaY = player->clip_pos.y + pt->y;
-    deltaZ = player->clip_pos.z + pt->z;
-    positionDeltaY -= cameraY;
-    deltaY -= cameraY;
-    positionDeltaX -= cameraX;
-    positionDeltaZ -= cameraZ;
-    deltaX -= cameraX;
-    deltaZ -= cameraZ;
+    dir = (f32*)&cam->direction;
+    attn = (f32*)&cam->attention;
+    dist = -cam->dist_current;
+    eye[0] = dir[0] * dist + attn[0];
+    eye[1] = dir[1] * dist + attn[1];
+    eye[2] = dir[2] * dist + attn[2];
+    posDelta[0] = player->pos[0] + pt->x;
+    posDelta[1] = player->pos[1] + pt->y;
+    posDelta[2] = player->pos[2] + pt->z;
+    delta[0] = player->clip_pos.x + pt->x;
+    delta[1] = player->clip_pos.y + pt->y;
+    delta[2] = player->clip_pos.z + pt->z;
+    VecSub(posDelta, posDelta, eye);
+    VecSub(delta, delta, eye);
     outputY = pt->y;
     clipPos = &player->clip_pos;
     result = 1;
 
     for (i = 0; i < 4; i++) {
         if (i == 3) {
-            deltaX = positionDeltaX;
-            deltaY = positionDeltaY;
-            deltaZ = positionDeltaZ;
+            delta[0] = posDelta[0];
+            delta[1] = posDelta[1];
+            delta[2] = posDelta[2];
         }
 
-        planeY = &cam->planes[i].normal.y;
-        planeX = &cam->planes[i].normal.x;
-        planeZ = &cam->planes[i].normal.z;
-        planeDot = deltaX * *planeX + deltaY * *planeY + deltaZ * *planeZ;
+        planeDot = delta[0] * cam->planes[i].normal.x + delta[1] * cam->planes[i].normal.y + delta[2] * cam->planes[i].normal.z;
         if ((f64)planeDot > 0.0) {
             result = 5;
-            horizontal.x = *planeX;
+            horizontal.x = cam->planes[i].normal.x;
             horizontal.y = 0.0f;
-            horizontal.z = *planeZ;
+            horizontal.z = cam->planes[i].normal.z;
             NormalVector((f32*)&horizontal);
 
-            moveDot = pt->x * *planeX + pt->y * *planeY + pt->z * *planeZ;
+            moveDot = pt->x * cam->planes[i].normal.x + pt->y * cam->planes[i].normal.y + pt->z * cam->planes[i].normal.z;
             if ((f64)moveDot > 0.0) {
                 outputY = 0.0f;
                 if (mode == 0) {
@@ -535,9 +529,9 @@ s32 fn_8006DC64(NcCamera* cam, NcPlayer* player, Vec3* pt, s32 mode) {
                         pt->z = 0.0f;
                     }
 
-                    moveDot = pt->x * *planeX +
-                              pt->y * *planeY +
-                              pt->z * *planeZ;
+                    moveDot = pt->x * cam->planes[i].normal.x +
+                              pt->y * cam->planes[i].normal.y +
+                              pt->z * cam->planes[i].normal.z;
                     limitSq = lbl_80343CF0 * lbl_80343CF0;
                     lengthSq = pt->x * pt->x + pt->y * pt->y + pt->z * pt->z;
                     if (moveDot * moveDot > limitSq * lengthSq) {
@@ -565,7 +559,7 @@ s32 fn_8006DC64(NcCamera* cam, NcPlayer* player, Vec3* pt, s32 mode) {
 /* LimitTranslate is a real NEWCAM helper on PS2/Xbox. Its PDB locals vel
  * and desiredVel are both float[3]; these replace the old caller's 8- and
  * 16-byte unexplained reservations. Preserve the GC signed-byte history
- * cursor and double averaging intermediate. The remaining 40-byte caller
+ * cursor and double averaging intermediate. The remaining 32-byte caller
  * reservation is still unrecovered source debt. */
 static inline s32 LimitTranslate(NcCamera* cam)
 {
@@ -598,6 +592,63 @@ static inline s32 LimitTranslate(NcCamera* cam)
     return vel[0] != 0.0 || vel[1] != 0.0 || vel[2] != 0.0;
 }
 
+/* The next three helpers carry names from the Xbox symbol list (NEWCAM.OBJ).
+ * Their bodies come from the code expanded in fn_8006DF34; the parameter
+ * lists are inferred, not proven. */
+static inline void TransGetYawPitch(NcMarker* marker, f32* yaw, f32* pitch)
+{
+    f64 d;
+
+    if (marker != NULL) {
+        d = marker->yaw - 3.141592654;
+        if (d > 3.141592654) {
+            d -= 6.283185308;
+        } else if (d <= -3.141592654) {
+            d = 6.283185308 + d;
+        }
+        *yaw = d;
+    } else {
+        *yaw = 0.0f;
+    }
+
+    if (marker != NULL) {
+        *pitch = -marker->pitch;
+    } else {
+        *pitch = 0.0f;
+    }
+}
+
+static inline void StdCamMoveAvgArrow(Vec3* pos)
+{
+    if (lbl_80344A78 != NULL) {
+        CopyMat4((f32*)gIdentityMatrix, (f32*)lbl_80344A78);
+        ((f32*)lbl_80344A78)[12] = pos->x;
+        ((f32*)lbl_80344A78)[13] = pos->y;
+        ((f32*)lbl_80344A78)[14] = pos->z;
+    }
+}
+
+static inline s32 LimitDist(NcCamera* cam)
+{
+    f32 sd;
+    f64 inv;
+    s32 count, end, idx;
+    s8 i;
+
+    count = lbl_80343CD0;
+    sd = 0.0f;
+    i = cam->field_1A4;
+    end = cam->field_1A4 + count;
+    for (; i < end; i++) {
+        idx = i % count;
+        sd += cam->ring_dist[idx] - cam->distance;
+    }
+    inv = 1.0 / count;
+    sd *= inv;
+    cam->distance += sd;
+    return sd != 0.0;
+}
+
 /*
  * fn_8006DF34 -- standard-camera per-frame update (UpdateCam's normal path).
  * Pulls the player average into the attention-history ring, converges yaw/pitch
@@ -609,26 +660,16 @@ static inline s32 LimitTranslate(NcCamera* cam)
  * [callers: UpdateCam, fn_8006F16C, fn_8006E654]
  */
 s32 fn_8006DF34(NcCamera* cam) {
+    f32 target[2]; /* yaw, pitch; one array is inferred from the stack layout */
     Vec3 avg;
-    u8 unused2[40];
+    u8 unused2[32];
     NcMarker* marker;
     CameraData* bounds;
-    f32 yawT;
-    f32 yaw;
-    f32 pitchT;
-    f32 pitch;
-    f64 d;
-    f64 inv;
-    f32 sd;
     f32 mn;
     f32 mx;
     s32 interp;
     s32 moved;
     s32 distMoved;
-    s8 i2;
-    s32 end2;
-    s32 idx2;
-    s32 count2;
 
     if (CamGetPlayerAvgPos(&avg, 5) == 0) {
         return 1;
@@ -645,40 +686,19 @@ s32 fn_8006DF34(NcCamera* cam) {
     MBTreeSetAlpha(sTriggerCameras[lbl_80343CF8].node, lbl_80344A74, 0);
     lbl_80344A74 += 8;
 
-    if (lbl_80344A78 != NULL) {
-        CopyMat4((f32*)gIdentityMatrix, (f32*)lbl_80344A78);
-        ((f32*)lbl_80344A78)[12] = avg.x;
-        ((f32*)lbl_80344A78)[13] = avg.y;
-        ((f32*)lbl_80344A78)[14] = avg.z;
-    }
+    StdCamMoveAvgArrow(&avg);
 
-    if (marker != NULL) {
-        d = marker->yaw - 3.141592654;
-        if (d > 3.141592654) {
-            d -= 6.283185308;
-        } else if (d <= -3.141592654) {
-            d = 6.283185308 + d;
-        }
-        yawT = d;
-    } else {
-        yawT = 0.0f;
-    }
-
-    if (marker != NULL) {
-        pitchT = -marker->pitch;
-    } else {
-        pitchT = 0.0f;
-    }
+    TransGetYawPitch(marker, &target[0], &target[1]);
 
     if (lbl_80344768 > 1) {
         f32 bound = -((NcLevelData*)gCurLevel)->camera->minpitch;
-        if (pitchT < bound) {
-            bound = pitchT;
+        if (target[1] < bound) {
+            bound = target[1];
         }
-        pitchT = bound;
+        target[1] = bound;
     }
 
-    interp = fn_80070144(yawT, pitchT, cam);
+    interp = fn_80070144(target[0], target[1], cam);
 
     moved = LimitTranslate(cam);
 
@@ -699,23 +719,9 @@ s32 fn_8006DF34(NcCamera* cam) {
         CalcDist(&cam->direction, &cam->ring_pos[cam->field_1A4], cam->planes,
                  cam->yaw, cam->dist_current);
 
-    count2 = lbl_80343CD0;
-    sd = 0.0f;
-    i2 = cam->field_1A4;
-    end2 = cam->field_1A4 + count2;
-    for (; i2 < end2; i2++) {
-        idx2 = i2 % count2;
-        sd += cam->ring_dist[idx2] - cam->distance;
-    }
-    inv = 1.0 / count2;
-    sd *= inv;
-    cam->distance += sd;
-    distMoved = sd != 0.0;
+    distMoved = LimitDist(cam);
 
-    yaw = cam->yaw;
-    pitch = cam->pitch;
-    YawVec3(lbl_80127D40, &cam->direction, -yaw);
-    PitchVec3((f32*)&cam->direction, (f32*)&cam->direction, -pitch);
+    CalcLookdir(&cam->direction, cam->yaw, cam->pitch);
     DoShake(&cam->position, &cam->attention);
 
     cam->position.x = cam->direction.x * -cam->distance + cam->attention.x;
@@ -1326,7 +1332,13 @@ f32 GetPlayerAvgPos(f32* avg, f32* outMin, f32* outMax, s32 mode) {
     for (i = 0; i < 4; i++) {
         NcPlayer* pl = &gPlayers[i];
         if (pl->state == 1) {
-            f32* src = (pl->ncflags & 0x20) ? pl->altpos : pl->campos;
+            f32* src;
+
+            if (pl->ncflags & 0x20) {
+                src = pl->altpos;
+            } else {
+                src = pl->campos;
+            }
             if (mode == 0) {
                 avg[0] = src[0] + avg[0];
                 avg[1] = src[1] + avg[1];
