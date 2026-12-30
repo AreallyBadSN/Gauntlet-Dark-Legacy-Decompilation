@@ -266,34 +266,50 @@ s32 update_chinfo(u32 channels) {
     return 0;
 }
 
+/* Send one channel's volume and pan to its AX voice. The helper is inferred
+ * from its two inlined copies below; its name is ours. */
+static inline void dcsVoiceApply(s32 channel) {
+    DcsChannelInfo* info = &ch_info[channel];
+    s32 volume = info->volume;
+    u16 master;
+    u16 excess;
+    AXVPB** voiceSlot;
+
+    if (volume < 0) {
+        volume = 0;
+    }
+    master = excess = volume * 0x3FFF / 0xFF;
+    if (master > 0x3FFF) {
+        excess -= 0x3FFF - master;
+        master = 0x3FFF;
+    }
+    if (excess > 0x3FFF) {
+        master -= 0x3FFF - excess;
+    }
+
+    voiceSlot = &sVoice[channel];
+    sndVoiceSetVolume(
+        *voiceSlot, __abs(0x100 - ((info->pan + 0x100) & 0x1FF)) >> 1);
+    sndVoiceSetPan(
+        *voiceSlot, __abs(0x100 - ((info->pan + 0x180) & 0x1FF)) >> 1);
+    dcsVoiceSetMaster(channel, master, master);
+}
+
 /* 0x800D1FFC  push volume/pan to a channel voice */
 s32 dcsChannelSetVolPan(u32 channels, s16 pan) {
-    AXVPB** voices;
-    DcsChannelInfo* infos;
-    s32 desired;
-    u16 master;
-    DcsChannelInfo* info;
     s32 channel;
     s32 mask;
-    s32 voiceOffset;
-    s32 infoOffset;
-    u8 unused[8];
 
     mask = channels & 0xFFF;
-    desired = pan;
-    infos = ch_info;
-    voices = sVoice;
     channel = 0;
-    voiceOffset = 0;
-    infoOffset = 0;
     while (mask != 0) {
         if ((mask & 1) != 0) {
+            DcsChannelInfo* info = &ch_info[channel];
             s16* currentPan;
             s16 delta;
 
-            info = (DcsChannelInfo*)((u8*)infos + infoOffset);
             currentPan = &info->pan;
-            delta = desired - *currentPan;
+            delta = pan - *currentPan;
 
             if (delta != 0) {
                 if (delta > 0x100) {
@@ -317,75 +333,33 @@ s32 dcsChannelSetVolPan(u32 channels, s16 pan) {
                         *currentPan += 0x400;
                     }
 
-                    {
-                        s32 currentVolume;
-                        s32 scaled;
-                        s32 excess;
-
-                        currentVolume = info->volume;
-                        if (currentVolume < 0) {
-                            currentVolume = 0;
-                        }
-                        scaled = currentVolume * 0x3FFF / 0xFF;
-                        excess = (u16)scaled;
-                        master = excess;
-                        if ((u16)scaled > 0x3FFF) {
-                            excess -= 0x3FFF - master;
-                            master = 0x3FFF;
-                        }
-                        if ((u16)excess > 0x3FFF) {
-                            master -= 0x3FFF - excess;
-                        }
-
-                        sndVoiceSetVolume(
-                            *(AXVPB**)((u8*)voices + voiceOffset),
-                            __abs(0x100 - ((info->pan + 0x100) & 0x1FF)) >> 1);
-                        sndVoiceSetPan(
-                            *(AXVPB**)((u8*)voices + voiceOffset),
-                            __abs(0x100 - ((info->pan + 0x180) & 0x1FF)) >> 1);
-                        dcsVoiceSetMaster(channel, master, master);
-                    }
+                    dcsVoiceApply(channel);
                 }
             }
         }
         mask >>= 1;
         channel++;
-        voiceOffset += 4;
-        infoOffset += sizeof(DcsChannelInfo);
     }
     return 0;
 }
 
 /* 0x800D21B4  volume/pan variant */
 s32 dcsChannelSetVolPan2(s32 channels, s32 volume) {
-    AXVPB** voices;
-    DcsChannelInfo* infos;
-    u16 master;
     DcsChannelInfo* info;
     s32 channel;
     s32 desired;
     s32 mask;
-    s32 voiceOffset;
-    s32 infoOffset;
     s32 delta;
     u8 unused[8];
 
     mask = channels & 0xFFF;
-    infos = ch_info;
-    voices = sVoice;
     channel = 0;
-    voiceOffset = 0;
-    infoOffset = 0;
     desired = volume - lbl_8034520C;
     while (mask != 0) {
-        info = (DcsChannelInfo*)((u8*)infos + infoOffset);
+        info = &ch_info[channel];
         delta = desired - info->volume;
 
         if ((mask & 1) != 0 && delta != 0) {
-            s32 currentVolume;
-            s32 scaled;
-            s32 excess;
-
             if (delta < -8) {
                 delta = -8;
             }
@@ -394,33 +368,10 @@ s32 dcsChannelSetVolPan2(s32 channels, s32 volume) {
             }
             info->volume += delta;
 
-            currentVolume = info->volume;
-            if (currentVolume < 0) {
-                currentVolume = 0;
-            }
-            scaled = currentVolume * 0x3FFF / 0xFF;
-            excess = (u16)scaled;
-            master = excess;
-            if ((u16)scaled > 0x3FFF) {
-                excess -= 0x3FFF - master;
-                master = 0x3FFF;
-            }
-            if ((u16)excess > 0x3FFF) {
-                master -= 0x3FFF - excess;
-            }
-
-            sndVoiceSetVolume(
-                *(AXVPB**)((u8*)voices + voiceOffset),
-                __abs(0x100 - ((info->pan + 0x100) & 0x1FF)) >> 1);
-            sndVoiceSetPan(
-                *(AXVPB**)((u8*)voices + voiceOffset),
-                __abs(0x100 - ((info->pan + 0x180) & 0x1FF)) >> 1);
-            dcsVoiceSetMaster(channel, master, master);
+            dcsVoiceApply(channel);
         }
         mask >>= 1;
         channel++;
-        voiceOffset += 4;
-        infoOffset += sizeof(DcsChannelInfo);
     }
     return 0;
 }
@@ -1303,12 +1254,11 @@ void dcsSampleCallback(u32 request) {
 /* 0x800D3A88  start an AX voice (src/state/vol/pan) */
 s32 dcsVoiceStartAx(s32 channel) {
     DcsChannelInfo* info = &ch_info[channel];
-    s32 scaled;
+    s32 volume = info->volume;
     u16 master;
-    s32 excess;
+    u16 excess;
     AXVPB** voiceSlot;
     DcsSampleData* data = info->sampleData;
-    s32 volume = info->volume;
     f32 ratio;
     union {
         u64 align;
@@ -1318,14 +1268,12 @@ s32 dcsVoiceStartAx(s32 channel) {
     if (volume < 0) {
         volume = 0;
     }
-    scaled = volume * 0x3FFF / 0xFF;
-    excess = (u16)scaled;
-    master = excess;
-    if ((u16)scaled > 0x3FFF) {
+    master = excess = volume * 0x3FFF / 0xFF;
+    if (master > 0x3FFF) {
         excess -= 0x3FFF - master;
         master = 0x3FFF;
     }
-    if ((u16)excess > 0x3FFF) {
+    if (excess > 0x3FFF) {
         master -= 0x3FFF - excess;
     }
 
@@ -1379,22 +1327,19 @@ void dcsVoiceUpdate(s32 channel) {
     DcsChannelInfo* info = &ch_info[channel];
     s32 volume = info->volume;
     u16 master;
-    s32 excess;
-    s32 scaled;
+    u16 excess;
     AXVPB **voiceSlot;
     u8 unused[8];
 
     if (volume < 0) {
         volume = 0;
     }
-    scaled = volume * 0x3FFF / 0xFF;
-    excess = (u16)scaled;
-    master = excess;
-    if ((u16)scaled > 0x3FFF) {
+    master = excess = volume * 0x3FFF / 0xFF;
+    if (master > 0x3FFF) {
         excess -= 0x3FFF - master;
         master = 0x3FFF;
     }
-    if ((u16)excess > 0x3FFF) {
+    if (excess > 0x3FFF) {
         master -= 0x3FFF - excess;
     }
 

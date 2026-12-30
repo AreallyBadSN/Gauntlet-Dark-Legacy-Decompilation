@@ -6673,7 +6673,8 @@ static void CritterSetDifficulty(Critter *c)
 
     rateBase = 0.5f;
     rateScale = 4.5f;
-    ratio = c->health /
+    speed = c->health;
+    ratio = speed /
             (1.0 + c->hdr->maxHealth *
                        gCurLevel->ene_health);
     speed = 1.0 - ratio;
