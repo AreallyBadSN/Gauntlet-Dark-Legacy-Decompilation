@@ -3227,6 +3227,11 @@ static inline int logic10_attacking(int index)
     return 0;
 }
 
+static inline void face_player(Enemy* e)
+{
+    lbl_80344720 = get_face_ang(e, 1);
+}
+
 void move_logic10(int index)
 {
     Enemy* e = &gEnemies[index];
@@ -3365,10 +3370,7 @@ void move_logic10(int index)
                     }
                 }
                 if (got == 0) {
-                    {
-                        faceAngle = get_face_ang(e, 1);
-                        lbl_80344720 = faceAngle;
-                    }
+                    face_player(e);
                     e->mode1 = 0;
                     e->mode2 = 0;
                     e->stuck_count = 0;
@@ -3467,10 +3469,7 @@ void move_logic10(int index)
                     e->ms_idx = 0;
                     e->max_msidx = 4;
                     e->plr_ms = -1;
-                    {
-                        faceAngle = get_face_ang(e, 1);
-                        lbl_80344720 = faceAngle;
-                    }
+                    face_player(e);
                 } else {
                     e->plr_ms = v;
                     e->stuck_count = 0;
@@ -3482,12 +3481,10 @@ void move_logic10(int index)
                 if (e->plr_ms >= 0) {
                     lbl_80344720 = get_milestone_ang(e, e->plr_ms);
                 } else {
-                    faceAngle = get_face_ang(e, 1);
-                    lbl_80344720 = faceAngle;
+                    face_player(e);
                 }
             } else {
-                faceAngle = get_face_ang(e, 1);
-                lbl_80344720 = faceAngle;
+                face_player(e);
             }
         }
         if (e->dead_end > 0) {

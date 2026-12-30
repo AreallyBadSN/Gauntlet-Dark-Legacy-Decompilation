@@ -307,25 +307,18 @@ void DrawGlowTextMLines(f32 scale, s32 x, s32 y, s32* str)
 /* ==== 0x8001EBCC DrawGlowText (glow effect; skeleton) ==== */
 void DrawGlowText(f32 scale, s32 x, s32 y, u8* str)
 {
-    s32 span = glow_radius * 2;
     s32 phase;
-    u32 load;
-    u32 divisor;
     u32 prevFlags;
     u32 a;
     MBTextMsg* q;
-    u8* text;
 
-    load = pbLoad;
-    divisor = (u32)(glow_period + span);
-    phase = load;
-    phase -= (load / divisor) * divisor;
-    text = str;
+    phase = pbLoad;
+    phase -= pbLoad / (u32)(glow_period + glow_radius * 2) * (glow_period + glow_radius * 2);
 
-    if (phase > span) {
+    if (phase > glow_radius * 2) {
         phase = 0;
     } else if (phase > glow_radius) {
-        phase = span - phase;
+        phase = glow_radius * 2 - phase;
     }
     MBSetFontScaleSpace(scale, scale);
     prevFlags = MBSetFontFlags(0x4000);
@@ -333,12 +326,12 @@ void DrawGlowText(f32 scale, s32 x, s32 y, u8* str)
     MBSetFontColor(glow_color);
     a = (glow_radius + phase * 0xFF - 1) / glow_radius;
     MBSetFontAlpha(0x7F - (s32)a / 2);
-    q = MBDrawText(x, y, text);
+    q = MBDrawText(x, y, str);
     q->seq = (s16)lbl_803443E4;
     MBSetFontFlags(prevFlags);
     MBSetFontColor(0xFFFFFF);
     MBSetFontAlpha(0);
-    MBDrawText(x, y, text);
+    MBDrawText(x, y, str);
     MBSetFontScaleSpace(1.0f, 1.0f);
     gDrawTextY = y + FontHeightImpl(glow_font, scale);
 }

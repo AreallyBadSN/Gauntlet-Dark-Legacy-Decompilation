@@ -549,6 +549,24 @@ void LookInDirection(f32* dir, u32 matAddress)
         }                                                                      \
     } while (0)
 
+static inline void RunCameras(Camera* camera)
+{
+    s32 i;
+
+    for (i = 0; i < 6; i++, camera++) {
+        if (camera->state == 1) {
+            if ((gGameBusy | gGameplayPauseTimer) == 0) {
+                lbl_803443F4 = 0;
+                camera_init_for_gamemode(i);
+                camera_run_mode(i);
+            }
+            if (camera->c_mode != CAM_OFF) {
+                ProcCamera_8002E548(i, lbl_803444DC);
+            }
+        }
+    }
+}
+
 /* Project camera targets, advance each active camera, then refresh the
  * renderer-facing camera matrices. */
 void do_camera(void)
@@ -558,7 +576,6 @@ void do_camera(void)
     s32 projectedIndex;
     s32 limitedIndex;
     s32 cameraIndex;
-    Camera* camera;
     CameraTarget* projectedTarget;
     CameraTarget* limitedTarget;
     u8 unused[8];
@@ -606,20 +623,7 @@ void do_camera(void)
         lbl_803443F8 -= gFrameTicks;
     }
 
-    moving = cameraIndex = 0;
-    camera = state->cameras;
-    for (; cameraIndex < 6; cameraIndex++, camera++) {
-        if (camera->state == 1) {
-            if ((gGameBusy | gGameplayPauseTimer) == 0) {
-                lbl_803443F4 = moving;
-                camera_init_for_gamemode(cameraIndex);
-                camera_run_mode(cameraIndex);
-            }
-            if (camera->c_mode != CAM_OFF) {
-                ProcCamera_8002E548(cameraIndex, lbl_803444DC);
-            }
-        }
-    }
+    RunCameras(state->cameras);
 
     limitedTarget = state->targets;
     for (limitedIndex = 0; limitedIndex < 15;
