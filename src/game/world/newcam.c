@@ -1,5 +1,5 @@
 #include "game/ml_text.h"
-/* newcam.c -- NEWCAM.OBJ (Gauntlet Dark Legacy camera system), NonMatching.
+/* newcam.c -- NEWCAM.OBJ (Gauntlet Dark Legacy camera system).
  *
  * Function names recovered from shell3D.pdb (NEWCAM.OBJ) and confirmed
  * behaviorally (call-graph + string + data cross-reference).  NEWCAM is the
@@ -102,8 +102,8 @@
  *   0x80070968 CamReset             0xF8  reset camera working set to defaults
  *                                          (highest caller: 9 objs)
  *
- * NonMatching: dtk links the original DOL bytes for this range; the bodies below
- * are behavioral reconstructions from the target asm and are not byte-matched.
+ * All 23 functions, the constants, the text and the two cameras match the
+ * original bytes, so the build links this file.
  */
 
 #include "types.h"
@@ -360,11 +360,10 @@ static inline f32 ClampPitchLow(f32 pitch, f32 bound)
  * directions (fwd +/- right*tanH +/- up*tanV) and store their pairwise cross
  * products (the inward plane normals) into out[0..3].
  *
- * Structural reconstruction (NonMatching): the shipped code fuses the scaling
- * and cross products with fmsubs and reads the two half-FOV tangents from the
- * NewCam projection block (lbl_80344EE8 +0x1C/+0x20).
+ * The shipped code fuses the scaling and cross products with fmsubs and reads
+ * the two half-FOV tangents from the NewCam projection block (lbl_80344EE8
+ * +0x1C/+0x20).
  */
-extern f64 lbl_803474A0;
 
 /* TU-local declarations; definitions follow retail code order. */
 s32 fn_80070144(f32 targetYaw, f32 targetPitch, NcCamera* cam);
@@ -431,6 +430,20 @@ s32 fn_8006DC2C(NcPlayer* player, f32* pt, s32 mode) {
     return fn_8006DC64(lbl_80344A6C, player, (Vec3*)pt, mode);
 }
 
+/* VecAdd and VecSub are descriptive names. That the original used such helpers
+ * is a conclusion from the generated code, not proven. */
+static inline void VecAdd(f32* out, f32* a, f32* b) {
+    out[0] = a[0] + b[0];
+    out[1] = a[1] + b[1];
+    out[2] = a[2] + b[2];
+}
+
+static inline void VecSub(f32* out, f32* a, f32* b) {
+    out[0] = a[0] - b[0];
+    out[1] = a[1] - b[1];
+    out[2] = a[2] - b[2];
+}
+
 /*
  * Clip a proposed player-relative camera displacement against the four live
  * camera frustum planes.  Planes that face the selected player anchor promote
@@ -441,12 +454,6 @@ s32 fn_8006DC2C(NcPlayer* player, f32* pt, s32 mode) {
  * system.  The fourth plane uses the player's world position; the other three
  * use the dedicated collision origin at 0x64.
  */
-static inline void VecSub(f32* out, f32* a, f32* b) {
-    out[0] = a[0] - b[0];
-    out[1] = a[1] - b[1];
-    out[2] = a[2] - b[2];
-}
-
 s32 fn_8006DC64(NcCamera* cam, NcPlayer* player, Vec3* pt, s32 mode) {
     f32 eye[3];
     f32 posDelta[3];
@@ -455,9 +462,7 @@ s32 fn_8006DC64(NcCamera* cam, NcPlayer* player, Vec3* pt, s32 mode) {
     Vec3 collisionNormal;
     Vec3 horizontal;
     Vec3* clipPos;
-    f32* dir;
-    f32* attn;
-    f32 dist;
+    f32* pos;
     f32 outputY;
     f32 planeDot;
     f32 moveDot;
@@ -467,22 +472,16 @@ s32 fn_8006DC64(NcCamera* cam, NcPlayer* player, Vec3* pt, s32 mode) {
     s32 result;
     s32 i;
 
-    dir = (f32*)&cam->direction;
-    attn = (f32*)&cam->attention;
-    dist = -cam->dist_current;
-    eye[0] = dir[0] * dist + attn[0];
-    eye[1] = dir[1] * dist + attn[1];
-    eye[2] = dir[2] * dist + attn[2];
-    posDelta[0] = player->pos[0] + pt->x;
-    posDelta[1] = player->pos[1] + pt->y;
-    posDelta[2] = player->pos[2] + pt->z;
-    delta[0] = player->clip_pos.x + pt->x;
-    delta[1] = player->clip_pos.y + pt->y;
-    delta[2] = player->clip_pos.z + pt->z;
+    pos = player->pos;
+    clipPos = &player->clip_pos;
+    eye[0] = cam->direction.x * -cam->dist_current + cam->attention.x;
+    eye[1] = cam->direction.y * -cam->dist_current + cam->attention.y;
+    eye[2] = cam->direction.z * -cam->dist_current + cam->attention.z;
+    VecAdd(posDelta, pos, (f32*)pt);
     VecSub(posDelta, posDelta, eye);
+    VecAdd(delta, (f32*)clipPos, (f32*)pt);
     VecSub(delta, delta, eye);
     outputY = pt->y;
-    clipPos = &player->clip_pos;
     result = 1;
 
     for (i = 0; i < 4; i++) {
@@ -1098,8 +1097,8 @@ void CalcFrustrumNormals(const Vec3* look, const Vec3* unused, Vec3* out, f32 fo
         f32 tx;
         f32 ty;
 
-        tx = (f32)tan(lbl_80344EE8->ang * lbl_803474A0);
-        ty = (f32)tan(lbl_80344EE8->hang * lbl_803474A0);
+        tx = (f32)tan(lbl_80344EE8->ang / 2.0);
+        ty = (f32)tan(lbl_80344EE8->hang / 2.0);
         up[0] = up[0] * tx;
         cx = cx * ty;
         cy = cy * ty;
@@ -1900,9 +1899,7 @@ void DebugCamInit(void) {
  * globals.  Highest-fan-in helper in the module (called by 9 objects on every
  * camera-mode change and at init).
  *
- * Structural reconstruction (NonMatching): the shipped code stores each field
- * explicitly rather than via memset; the constant defaults (field yaw <-
- * lbl_80347508, field_1AC/10C <- lbl_8034750C) are preserved symbolically here.
+ * The shipped code stores each field explicitly rather than via memset.
  */
 void CamReset(NcCamera* cam) {
     /* p keeps the field_0C8..field_0D8 pad region raw: no field within it is
