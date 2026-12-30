@@ -328,12 +328,11 @@ static void* frame_blit[4][6];     /* 0xBE0 (0x80275A80) portrait frame set */
 /* object's size equals its PDB size, the declaration order below is    */
 /* the DOL address order, and the string initialisers are the .rodata   */
 /* front block 0x80113AE0..0x80113E28 in creation order.  The HUD code  */
-/* below still reaches most of them through `(u8*)tb_info + N`, which   */
-/* is how the original addressed the run; those sites are unchanged.    */
-/* heart_rate (0x801201C4), box_lx (0x80120238) and box_cx (0x80120240) */
-/* stay extern: the target materialises their addresses with addend 0,  */
-/* so they are separate objects, and MWCC places an initialised object  */
-/* of 8 bytes or less in .sdata, which would move them out of .data.    */
+/* below still reaches some of them through `(u8*)tb_info + N`. Using   */
+/* the names gives the same pooled addresses where it has been done.    */
+/* heart_rate (0x801201C4) is 4 bytes and still sits in .data: MWCC only */
+/* moves a small object to .sdata when its size is known at the first    */
+/* declaration, so an `extern u8 heart_rate[];` must come before it.     */
 /* ------------------------------------------------------------------ */
 
 /* 0x8011FC48, PDB tb_info, 7 x 20 B.  Only the DOL's field widths are  */
@@ -601,14 +600,18 @@ static char* player_rhand[16] = {
  * through R_PPC_EMB_SDA21. */
 static s32 mini_inv_item_count = 75;          /* = mini_inv_items[75] */
 char* player_sumner_desc = "sum";             /* select.c and tower.c read it */
-/* the save-menu answer lists the cheat prompts pass to saveMenuPrompt:
- * .sdata2 0x80347734 (the two-pointer array) and 0x80347740; their
- * literals "Yes", "No" and "Ok!" open the 0x8034772C run.  No attested
- * name. */
-static const char lbl_8034772C[] = "Yes";
-static const char lbl_80347730[] = "No";
-static const char* const lbl_80347734 = lbl_8034772C;
-static const char* const lbl_80347738 = lbl_80347730;
+/* The yes/no prompts of set_hidden_player.  The helper and its name are a
+ * conclusion: every prompt has its own two-pointer array on the stack, and
+ * .sdata2 0x8034772C holds "Yes", "No", the array image and "Ok!" here,
+ * ahead of the literals of the first function. */
+extern s32 saveMenuPrompt(const char* prompt, char** options, s32 n);
+static inline s32 PromptYesNo(const char* msg) {
+    char* options[2] = { "Yes", "No" };
+    if (saveMenuPrompt(msg, options, 2) == 0) {
+        return 1;
+    }
+    return 0;
+}
 static char* const lbl_80347740 = "Ok!";
 static f32 player_lightattn = 10.0f;
 static f32 player_lightrad = 20.0f;
@@ -632,6 +635,9 @@ static s32 giOverlayPUPCount = 39;            /* = fNewPUPDescs[39] */
 static char* gMikeyPUPName = "MIKEYPUP";
 static const s32 lbl_80113E18[4] = { 1, 15, 37, 51 };
 
+/* 0x801201C4, Xbox PDB heart_rate: the default weakening period by index. */
+extern u8 heart_rate[];
+u8 heart_rate[] = { 0, 90, 60, 30 };
 static u32 player_pal[4] = { 0x00FFFF80, 0x0087CEEB, 0x00FFC0E0, 0x0080FF80 };
 static u32 player_rgb[4] = { 0x00787800, 0x001E1E78, 0x00780000, 0x00006400 };
 static u32 player_inactive_rgb[4] = { 0x005A5A1E, 0x001E1E69, 0x00642828, 0x001E4B1E };
@@ -1374,7 +1380,6 @@ void ShowRuneStones(void) {
 /* Name/level/health/keys/potions writer for one player's HUD row. */
 static void write_health_and_items(s32 i) {
     Player* p;
-    u8* tab = (u8*)tb_info;
     s32 hidden;
     s32 show_gold;
     s32 j;
@@ -1387,7 +1392,7 @@ static void write_health_and_items(s32 i) {
 
     hidden = 0;
     show_gold = 1;
-    rgb = ((u32*)(tab + 1408))[PTA(i)->class_id];
+    rgb = player_pal[PTA(i)->class_id];
     p = PTA(i);
     mini_inventory_update(i);
     oldz = MBSetFontZ(63990.0f);
@@ -1396,7 +1401,7 @@ static void write_health_and_items(s32 i) {
     }
     if (gGameMode == MG_PLAY && lbl_80344760 > 0 && p->state == 0xB &&
         p->motion_state == 1) {
-        u32 x = ((u16*)(tab + 1520))[i] + 6;
+        u32 x = box_x[0][i] + 6;
 
         hidden = 1;
         MBNewTempBlit((void*)lbl_80344E48, x, 0x14C, 0xE, 0xE);
@@ -1410,7 +1415,7 @@ static void write_health_and_items(s32 i) {
         hidden = 1;
         setup_player_display(i);
         if (p->state == 0xB) {
-            DrawTextKeepScale(1.2f, -((u16*)(tab + 1528))[i], 0x154, 1, rgb, "IN TOWER");
+            DrawTextKeepScale(1.2f, -box_x[1][i], 0x154, 1, rgb, "IN TOWER");
         } else {
             hidden = 0;
         }
@@ -1425,7 +1430,7 @@ static void write_health_and_items(s32 i) {
             }
             sprintf(buf, "%d", (s32)p->health);
             w = DrawNormalText(1.0f, buf, 4);
-            DrawText((((u16*)(tab + 1520))[i] + 0x74) - w, 0x167, 4, ((u32*)(tab + 1408))[p->class_id], buf);
+            DrawText((box_x[0][i] + 0x74) - w, 0x167, 4, player_pal[p->class_id], buf);
             mbBlitInit3414(frame_blit[i][5], 0);
         }
     } else {
@@ -1440,7 +1445,7 @@ static void write_health_and_items(s32 i) {
     switch (p->display_mode) {
     case 6:
         if (!hidden) {
-            DrawTextKeepScale(0.667f, -((u16*)(tab + 1528))[i], 0x153, 7, rgb, p->save.name);
+            DrawTextKeepScale(0.667f, -box_x[1][i], 0x153, 7, rgb, p->save.name);
         }
         break;
     case 1:
@@ -1450,18 +1455,18 @@ static void write_health_and_items(s32 i) {
             if (gGameOptions.showpos == 1) {
                 debug_player_pos(i);
             } else {
-                DrawText(((u16*)(tab + 1520))[i] + 8, 0x154, 1, 0xFFFFFF, "XP: %d",
+                DrawText(box_x[0][i] + 8, 0x154, 1, 0xFFFFFF, "XP: %d",
                          p->exp);
             }
         }
         /* fall through */
     case 5:
         if (!hidden) {
-            DrawTextKeepScale(0.667f, -((u16*)(tab + 1528))[i], 0x153, 7, rgb, p->save.name);
+            DrawTextKeepScale(0.667f, -box_x[1][i], 0x153, 7, rgb, p->save.name);
         }
         if (lbl_80344A28 != 0 || !hidden) {
             sprintf(buf2, "LV %d", p->level);
-            DrawText(-((u16*)(tab + 1528))[i], 0x146, 1, 0xFFFFFF, buf2);
+            DrawText(-box_x[1][i], 0x146, 1, 0xFFFFFF, buf2);
         }
         break;
     case 10:
@@ -1469,17 +1474,17 @@ static void write_health_and_items(s32 i) {
     }
     if (p->state != 2 && p->display_mode != 0 && alpha == 0) {
         if (p->item_body_lo > 0) {
-            blit = MBNewTempBlit((void*)key_blit_idx, ((u16*)(tab + 1520))[i] + 8, 0x143, -1, -1);
+            blit = MBNewTempBlit((void*)key_blit_idx, box_x[0][i] + 8, 0x143, -1, -1);
             mbBlitCvtCoord(blit, 64000.0f);
             sprintf(buf2, "%d", p->item_body_lo);
-            DrawTextKeepScale(0.8f, ((u16*)(tab + 1520))[i] + 0x1A, 0x147, 4, rgb, buf2);
+            DrawTextKeepScale(0.8f, box_x[0][i] + 0x1A, 0x147, 4, rgb, buf2);
         }
         if (p->item_body_hi > 0) {
             blit = MBNewTempBlit(lbl_80274EA0[p->potion_type[p->item_body_hi - 1]],
-                                 ((u16*)(tab + 1520))[i] + 0x66, 0x143, -1, -1);
+                                 box_x[0][i] + 0x66, 0x143, -1, -1);
             mbBlitCvtCoord(blit, 64000.0f);
             sprintf(buf2, "%d", p->item_body_hi);
-            DrawTextKeepScale(0.8f, ((u16*)(tab + 1520))[i] + 0x5C, 0x147, 4, rgb, buf2);
+            DrawTextKeepScale(0.8f, box_x[0][i] + 0x5C, 0x147, 4, rgb, buf2);
         }
     }
     if (p->health > 0.0f && lbl_80344A44 == 0) {
@@ -2878,7 +2883,6 @@ extern s32 saveLoad(s32 a, s32 b, s32 c, void* buf, s32* size);
 extern s32 saveSave(s32 a, s32 b, s32 c, void* buf, s32 size);
 extern s32 InitPreferences(s32 a, s32 b);
 extern s32 memCardErrorPrompt();
-extern s32 saveMenuPrompt(const char* prompt, char** options, s32 n);
 extern s32 OptionsSetup(s32 a);
 extern void ControlsUpdate(void);
 extern void ReadControls(void);
@@ -3281,7 +3285,6 @@ can_damage:
 /* damage / death / lifecycle                                          */
 /* ------------------------------------------------------------------ */
 
-extern u8 lbl_801201C4[];     /* weakening default period */
 
 /*
  * Apply damage to player i.  flags carry the damage-kind mask (0x600 =
@@ -4053,7 +4056,7 @@ void load_player(s32 i) {
     p->speak_kind = 0;
     p->idle_timer = 0;
     p->weakening_elapsed = 0;
-    p->weakening_period = lbl_801201C4[0];
+    p->weakening_period = heart_rate[0];
     p->field_952 = 0;
     p->count_91C = p->count_920;
     p->collision_item = NULL;
@@ -4624,27 +4627,10 @@ model_ready:
  * table ("INVULN"..); sets p->hidden_code + class/char on a match.
  */
 s32 set_hidden_player(Player* p) {
-    u8* data = (u8*)tb_info;
     char* access_one[1];
-    char* access_options[2];
-    char* fly_options[2];
-    char* unlimited_options[2];
-    char* nodamage_options[2];
-    char* shards_options[2];
-    char* runes_options[2];
-    char* cheats_options[2];
-    char* select_options[2];
-    char* worlds_options[2];
-    char* all_fly_options[2];
-    char* all_unlimited_options[2];
-    char* all_nodamage_options[2];
-    char* all_shards_options[2];
-    char* all_runes_options[2];
-    char* all_cheats_options[2];
     u32 pups = 0;
     s32 match = 0;
     s32 pick = -1;
-    s32 prompt_ok;
     s32 j;
     s32 k;
     s32 i;
@@ -4658,96 +4644,37 @@ s32 set_hidden_player(Player* p) {
          strncmp(p->save.name, "ARIENT", 6) == 0 ||
          strncmp(p->save.name, "AAAAAA", 6) == 0) &&
         any_level(0x100000) != 0 && any_level(0x400000) != 0) {
-        access_options[0] = (char*)lbl_80347734;
         access_one[0] = lbl_80347740;
-        access_options[1] = (char*)lbl_80347738;
-        if (saveMenuPrompt("Access?", access_options, 2) == 0) {
-            prompt_ok = 1;
-        } else {
-            prompt_ok = 0;
-        }
-        if (prompt_ok != 0) {
+        if (PromptYesNo("Access?")) {
             match = 1;
         } else {
             match = 0;
         }
         if (match != 0) {
-            fly_options[0] = (char*)lbl_80347734;
-            fly_options[1] = (char*)lbl_80347738;
-            if (saveMenuPrompt("Fly?", fly_options, 2) == 0) {
-                prompt_ok = 1;
-            } else {
-                prompt_ok = 0;
-            }
-            if (prompt_ok != 0) {
+            if (PromptYesNo("Fly?")) {
                 gGameOptions.fly = 1;
             }
-            unlimited_options[0] = (char*)lbl_80347734;
-            unlimited_options[1] = (char*)lbl_80347738;
-            if (saveMenuPrompt("Unlimited?",
-                               unlimited_options, 2) == 0) {
-                prompt_ok = 1;
-            } else {
-                prompt_ok = 0;
-            }
-            if (prompt_ok != 0) {
+            if (PromptYesNo("Unlimited?")) {
                 gGameOptions.unlimited = 3;
             }
-            nodamage_options[0] = (char*)lbl_80347734;
-            nodamage_options[1] = (char*)lbl_80347738;
-            if (saveMenuPrompt("NoDamage?",
-                               nodamage_options, 2) == 0) {
-                prompt_ok = 1;
-            } else {
-                prompt_ok = 0;
-            }
-            if (prompt_ok != 0) {
+            if (PromptYesNo("NoDamage?")) {
                 gGameOptions.no_damage = 1;
             }
-            shards_options[0] = (char*)lbl_80347734;
-            shards_options[1] = (char*)lbl_80347738;
-            if (saveMenuPrompt("Shards?", shards_options, 2) == 0) {
-                prompt_ok = 1;
-            } else {
-                prompt_ok = 0;
-            }
-            if (prompt_ok != 0) {
+            if (PromptYesNo("Shards?")) {
                 p->runes = 0xFFFF;
             }
-            runes_options[0] = (char*)lbl_80347734;
-            runes_options[1] = (char*)lbl_80347738;
-            if (saveMenuPrompt("Runes?", runes_options, 2) == 0) {
-                prompt_ok = 1;
-            } else {
-                prompt_ok = 0;
-            }
-            if (prompt_ok != 0) {
+            if (PromptYesNo("Runes?")) {
                 p->shards = 0xFFFF;
             }
-            cheats_options[0] = (char*)lbl_80347734;
-            cheats_options[1] = (char*)lbl_80347738;
-            if (saveMenuPrompt("Cheats?", cheats_options, 2) == 0) {
-                prompt_ok = 1;
-            } else {
-                prompt_ok = 0;
-            }
-            if (prompt_ok != 0) {
+            if (PromptYesNo("Cheats?")) {
                 pups = 0xFFFFFFFF;
             }
-            select_options[0] = (char*)lbl_80347734;
-            select_options[1] = (char*)lbl_80347738;
-            if (saveMenuPrompt("Select a character ?",
-                               select_options, 2) == 0) {
-                prompt_ok = 1;
-            } else {
-                prompt_ok = 0;
-            }
-            if (prompt_ok != 0) {
+            if (PromptYesNo("Select a character ?")) {
                 while (any(0x80000000) == 0) {
                     if (any(0x40000000) != 0) {
                         pick++;
                         if (pick >= 0 && (u32)pick < 27) {
-                            saveMenuPrompt(((HiddenChar*)(data + 2512))[pick].name,
+                            saveMenuPrompt(Hidden[pick].name,
                                            access_one, 1);
                         }
                         if ((u32)pick >= 27) {
@@ -4761,15 +4688,7 @@ s32 set_hidden_player(Player* p) {
                     ReadControls();
                 }
             }
-            worlds_options[0] = (char*)lbl_80347734;
-            worlds_options[1] = (char*)lbl_80347738;
-            if (saveMenuPrompt("Worlds ?",
-                               worlds_options, 2) == 0) {
-                prompt_ok = 1;
-            } else {
-                prompt_ok = 0;
-            }
-            if (prompt_ok != 0) {
+            if (PromptYesNo("Worlds ?")) {
                 for (j = 0; j < 16; j++) {
                     for (k = 0; k < 14; k++) {
                         p->save.waves[p->character][k] = 0xFF;
@@ -4803,66 +4722,22 @@ s32 set_hidden_player(Player* p) {
             match = 1;
             pick = 1;
             pups = rand();
-            all_fly_options[0] = (char*)lbl_80347734;
-            all_fly_options[1] = (char*)lbl_80347738;
-            if (saveMenuPrompt("Fly?", all_fly_options, 2) == 0) {
-                prompt_ok = 1;
-            } else {
-                prompt_ok = 0;
-            }
-            if (prompt_ok != 0) {
+            if (PromptYesNo("Fly?")) {
                 gGameOptions.fly = 1;
             }
-            all_unlimited_options[0] = (char*)lbl_80347734;
-            all_unlimited_options[1] = (char*)lbl_80347738;
-            if (saveMenuPrompt("Unlimited?",
-                               all_unlimited_options, 2) == 0) {
-                prompt_ok = 1;
-            } else {
-                prompt_ok = 0;
-            }
-            if (prompt_ok != 0) {
+            if (PromptYesNo("Unlimited?")) {
                 gGameOptions.unlimited = 3;
             }
-            all_nodamage_options[0] = (char*)lbl_80347734;
-            all_nodamage_options[1] = (char*)lbl_80347738;
-            if (saveMenuPrompt("NoDamage?",
-                               all_nodamage_options, 2) == 0) {
-                prompt_ok = 1;
-            } else {
-                prompt_ok = 0;
-            }
-            if (prompt_ok != 0) {
+            if (PromptYesNo("NoDamage?")) {
                 gGameOptions.no_damage = 1;
             }
-            all_shards_options[0] = (char*)lbl_80347734;
-            all_shards_options[1] = (char*)lbl_80347738;
-            if (saveMenuPrompt("Shards?", all_shards_options, 2) == 0) {
-                prompt_ok = 1;
-            } else {
-                prompt_ok = 0;
-            }
-            if (prompt_ok != 0) {
+            if (PromptYesNo("Shards?")) {
                 p->runes = 0xFFFF;
             }
-            all_runes_options[0] = (char*)lbl_80347734;
-            all_runes_options[1] = (char*)lbl_80347738;
-            if (saveMenuPrompt("Runes?", all_runes_options, 2) == 0) {
-                prompt_ok = 1;
-            } else {
-                prompt_ok = 0;
-            }
-            if (prompt_ok != 0) {
+            if (PromptYesNo("Runes?")) {
                 p->shards = 0xFFFF;
             }
-            all_cheats_options[0] = (char*)lbl_80347734;
-            all_cheats_options[1] = (char*)lbl_80347738;
-            if (saveMenuPrompt("Cheats?", all_cheats_options, 2) == 0) {
-                prompt_ok = 1;
-            } else {
-                prompt_ok = 0;
-            }
-            if (prompt_ok != 0) {
+            if (PromptYesNo("Cheats?")) {
                 pups = 0xFFFFFFFF;
             }
             for (j = 0; j < 16; j++) {
@@ -4893,34 +4768,34 @@ s32 set_hidden_player(Player* p) {
         return 1;
     }
     for (j = 0; (u32)j < 27; j++) {
-        if ((strncmp(p->save.name, ((HiddenChar*)(data + 2512))[j].name, 6) == 0 &&
-             (((HiddenChar*)(data + 2512))[j].disable == 0 || lbl_80344828 > 1)) ||
+        if ((strncmp(p->save.name, Hidden[j].name, 6) == 0 &&
+             (Hidden[j].disable == 0 || lbl_80344828 > 1)) ||
             (match && pick == j)) {
-            p->class_id = ((HiddenChar*)(data + 2512))[j].color;
-            p->character = ((HiddenChar*)(data + 2512))[j].type;
-            p->hidden_code = ((HiddenChar*)(data + 2512))[j].dir;
+            p->class_id = Hidden[j].color;
+            p->character = Hidden[j].type;
+            p->hidden_code = Hidden[j].dir;
             return 1;
         }
     }
     for (j = 0; (u32)j < 27; j++) {
-        if (strncmp(p->save.name, ((PupCheat*)(data + 3484))[j].name, 6) == 0 ||
+        if (strncmp(p->save.name, Cheats[j].name, 6) == 0 ||
             (pups & (1 << j))) {
-            switch (((PupCheat*)(data + 3484))[j].type) {
+            switch (Cheats[j].type) {
             case 1:
-                p->gold = (s32)((PupCheat*)(data + 3484))[j].add;
+                p->gold = (s32)Cheats[j].add;
                 break;
             case 2:
-                p->item_body_lo = (s32)((PupCheat*)(data + 3484))[j].add;
+                p->item_body_lo = (s32)Cheats[j].add;
                 break;
             case 4:
-                p->item_body_hi = (s32)((PupCheat*)(data + 3484))[j].add;
+                p->item_body_hi = (s32)Cheats[j].add;
                 break;
             default:
-                PlayerAddPowerup(((PupCheat*)(data + 3484))[j].add, p,
-                                 ((PupCheat*)(data + 3484))[j].type,
-                                 ((PupCheat*)(data + 3484))[j].flags, -1.0f);
-                if (((PupCheat*)(data + 3484))[j].type == 9) {
-                    p->flags |= ((PupCheat*)(data + 3484))[j].flags;
+                PlayerAddPowerup(Cheats[j].add, p,
+                                 Cheats[j].type,
+                                 Cheats[j].flags, -1.0f);
+                if (Cheats[j].type == 9) {
+                    p->flags |= Cheats[j].flags;
                 }
                 break;
             }
@@ -4976,64 +4851,48 @@ s32 load_player_model(s32 i, void* vp, s32 alt, char* name) {
     return ret;
 }
 
-/* Load one class model + anim set into a model slot.                  */
+/* Load one class model + anim set into a model slot.  cls_in is      */
+/* overwritten with the class of the player record: the target keeps    */
+/* that value in the register of the parameter.                         */
 s32 load_player_model_sub(s32 i, void* vp, s32 cls_in, char* name, void* vslot) {
     PlayerModelSlot* slot = vslot;
-    u8* q;
-    u8* class_entry;
-    s32 cls;
-    s32 tier;
-    s32 ct;
+    Player* p = vp;
     s32 ct8;
-    u8* tab = (u8*) tb_info;
-    u8* pot = (u8*) lbl_80274EA0;
+    s32 ct;
+    s32 tier;
     u32 arena;
 
-    q = (u8*) vp;
-    tier = ((Player*) vp)->level / 10;
-    ct = ((Player*) vp)->character;
-    q = pot + i * 13148;
-    cls = *(s32*) (q + 3140);
+    tier = p->level / 10;
+    ct = p->character;
+    cls_in = PTA(i)->class_id;
     ct8 = ct;
     if (ct >= 8) {
         ct8 -= 8;
     }
     if (name != NULL) {
-        q = tab + ct * 4;
-        sprintf((char*) pot + 1268, "players/%s/%s", q + 1060, name);
+        sprintf(tbuf, "players/%s/%s", player_desc[ct], name);
+    } else if (lbl_80120598[ct] != 0) {
+        sprintf(tbuf, "players/%s/%s%d0", player_desc[ct], player_color[cls_in], tier);
     } else {
-        q = tab + ct * 4;
-        if (((s32*) (tab + 2384))[ct] != 0) {
-            class_entry = tab + cls * 4;
-            sprintf((char*) pot + 1268, "players/%s/%s%d0", q + 1060,
-                    *(char**) (class_entry + 1196), tier);
-        } else {
-            class_entry = tab + cls * 4;
-            sprintf((char*) pot + 1268, "players/%s/%s", q + 1060,
-                    *(char**) (class_entry + 1196));
-        }
+        sprintf(tbuf, "players/%s/%s", player_desc[ct], player_color[cls_in]);
     }
-    arena = MBOX_LoadModelFixed((char*) pot + 1268, slot->model_max, 0, NULL,
-                                (u32) slot->arena);
+    arena = MBOX_LoadModelFixed(tbuf, slot->model_max, 0, NULL, (u32) slot->arena);
     if ((s32) slot->anim_max > 0) {
-        MLMReadFile((char*) pot + 1268, "anim", slot->anim_max, slot->anim_buf);
+        MLMReadFile(tbuf, "anim", slot->anim_max, slot->anim_buf);
     } else {
-        slot->anim_buf = AllocFile((char*) pot + 1268, "anim", slot->anim_max);
+        slot->anim_buf = (char*) AllocFile(tbuf, "anim", slot->anim_max);
     }
     slot->anim_remap2 = fn_8001267C((u16*) slot->anim_buf, arena, slot->anim_remap2);
     slot->arena = (void*) arena;
     slot->cur_class = ct;
-    slot->cur_pad = cls;
+    slot->cur_pad = cls_in;
     slot->cur_tier = tier;
     slot->cur_override = (s32) name;
-    q = tab + ct8 * 4;
-    sprintf((char*) pot + 1268, "players/%s/anim", q + 1060);
+    sprintf(tbuf, "players/%s/anim", player_desc[ct8]);
     if ((s32) slot->model_buf_max > 0) {
-        MLMReadFile((char*) pot + 1268, "anim", slot->model_buf_max,
-                    slot->model_buf);
+        MLMReadFile(tbuf, "anim", slot->model_buf_max, slot->model_buf);
     } else {
-        slot->model_buf = AllocFile((char*) pot + 1268, "anim",
-                                    slot->model_buf_max);
+        slot->model_buf = (char*) AllocFile(tbuf, "anim", slot->model_buf_max);
     }
     slot->anim_remap = fn_8001267C((u16*) slot->model_buf, arena, slot->anim_remap);
     return arena;
