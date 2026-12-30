@@ -6200,12 +6200,10 @@ double DistanceToClosestPlayer(f32* position)
         sphere[1] = position[1];
         sphere[2] = position[2];
         sphere[3] = sItemZero;
-        dy = gCameras[0].mat[3][1] - sphere[1];
         dx = gCameras[0].mat[3][0] - sphere[0];
+        dy = gCameras[0].mat[3][1] - sphere[1];
         dz = gCameras[0].mat[3][2] - sphere[2];
-        distance = dx * dx + dy * dy;
-        distance = dz * dz + distance;
-        if (distance > sItemZero) {
+        if ((distance = dx * dx + dy * dy + dz * dz) > sItemZero) {
             f64 estimate = __frsqrte(distance);
             estimate = sArrowFloorYOffset * estimate *
                        (sNewtonThree - estimate * estimate * distance);
@@ -6234,13 +6232,10 @@ double DistanceToClosestPlayer(f32* position)
                 f32 dy;
                 f32 dz;
 
-                dy = ((Player*)player)->pos[1] - position[1];
                 dx = ((Player*)player)->pos[0] - position[0];
+                dy = ((Player*)player)->pos[1] - position[1];
                 dz = ((Player*)player)->pos[2] - position[2];
-                distance = dx * dx + dy * dy;
-                distance = dz * dz + distance;
-
-                if (distance > sItemZero) {
+                if ((distance = dx * dx + dy * dy + dz * dz) > sItemZero) {
                     f64 estimate = __frsqrte(distance);
                     estimate = 0.5 * estimate *
                                (3.0 - estimate * estimate * distance);
