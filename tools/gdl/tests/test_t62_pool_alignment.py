@@ -27,6 +27,8 @@ R69 closed CritterCollidePlayers' count asymmetry; R71's native conditional
 clamp closed its exchanged constant loads too. R91's authentic debug-helper
 recovery closes CritterBossAI's count gap: it now supplies a mixed witness,
 with two anchored factor-binding differences and one uncertain edge pairing.
+Its original CritterUpdateChild helper and a separate acosf result closed those
+rows too; shop::show_gold, named by the carrier scan, is the live mixed witness.
 The closed player-collision case is also checked, while fixed fixtures retain
 candidate-only, mixed, symmetric and asymmetric coverage independently of
 which reconstruction currently supplies a live example.
@@ -242,18 +244,16 @@ class LiveCritter(unittest.TestCase):
         return buffer.getvalue()
 
     def test_reported_mixed_rows_have_current_count_context(self):
-        function = "CritterBossAI"
-        text = self.clean("game/enemy/critter", function)
+        function = "show_gold"
+        text = self.clean("game/shop/shop", function)
         self.assertIn("POOL-DEFECT CANDIDATE " + function, text)
         self.assertIn("POOL-DEFECT " + function, text)
-        # The factor loads have changed register homes, while the single
-        # root-display edge pairing still requires alignment review. Neither
-        # must hide the other, even though instruction counts now agree.
-        self.assertIn("pool@0xac4", text)
-        self.assertIn("pool@0xacc", text)
-        self.assertIn("pool@0x9b0", text)
-        target = fndiff.parse(ROOT / "build/GUNE5D/obj/game/enemy/critter.o")
-        ours, _raw = fndiff.ours_object_path("game/enemy/critter")
+        # One row is anchored, the other still requires alignment review.
+        # Neither must hide the other.
+        self.assertIn("pool@0x24", text)
+        self.assertIn("pool@0x28", text)
+        target = fndiff.parse(ROOT / "build/GUNE5D/obj/game/shop/shop.o")
+        ours, _raw = fndiff.ours_object_path("game/shop/shop")
         counts = tuple(len(fndiff.instruction_lines(stream[function]))
                        for stream in (target, fndiff.parse(ours)))
         self.assertTrue(all(counts), "missing live instruction streams")
@@ -268,6 +268,13 @@ class LiveCritter(unittest.TestCase):
         # six remaining GPR words must not resurrect a wrong-constant warning.
         text = self.clean("game/enemy/critter", "CritterCollidePlayers")
         self.assertIn("CritterCollidePlayers", text)
+        self.assertIn("POOL-KIND-EQUAL", text)
+        self.assertNotIn("POOL-DEFECT", text)
+
+    def test_closed_boss_ai_carrier_has_no_pool_defect(self):
+        # Six stack-offset words remain; they must not resurrect a warning.
+        text = self.clean("game/enemy/critter", "CritterBossAI")
+        self.assertIn("CritterBossAI", text)
         self.assertIn("POOL-KIND-EQUAL", text)
         self.assertNotIn("POOL-DEFECT", text)
 
@@ -345,8 +352,9 @@ class LiveCritter(unittest.TestCase):
                       "the carrier this file's live test uses has been"
                       " closed; the current census is loud=%s demoted=%s"
                       % (loud, demoted))
-        self.assertIn("game/enemy/critter::CritterBossAI", demoted,
+        self.assertIn("game/shop/shop::show_gold", demoted,
                       "candidate carrier closed; current census: %s" % census)
+        self.assertNotIn("game/enemy/critter::CritterBossAI", census)
         self.assertNotIn("game/enemy/critter::CritterCollidePlayers", census)
 
 
