@@ -4154,6 +4154,25 @@ void CritterProcessSafeRocks(void)
 
 /* 0x80039AD8 -- run boss target distribution, pattern selection and the
  * coordinated root/child animation pass. */
+/* Original private helper (Xbox symbol list), expanded in the only GC caller.
+ * Its single parameter is inferred from that caller. */
+static inline void CritterUpdateChild(Critter *c)
+{
+    CritterMove *move;
+    s32 frame;
+
+    move = NULL;
+    if (c->curmove >= 0) {
+        frame = (s32)c->atree.animinfo.frame;
+        move = &c->hdr->movesPtr[c->curmove];
+        CritterMoveSetup(c, move);
+        CritterActivate(c, move, frame);
+        CritterTranslate(c, move);
+        CritterRotate(c, move);
+    }
+    CritterLookAtPlayer(c, move);
+}
+
 s32 CritterBossAI(Critter *c)
 {
     /* GC extent still provisional: the target uses sp+92 before spills at
@@ -4360,16 +4379,7 @@ s32 CritterBossAI(Critter *c)
     CritterLookAtPlayer(c, move);
 
     for (child = c->next; child != NULL; child = child->next) {
-        move = NULL;
-        if (child->curmove >= 0) {
-            frame = (s32)child->atree.animinfo.frame;
-            move = &child->hdr->movesPtr[child->curmove];
-            CritterMoveSetup(child, move);
-            CritterActivate(child, move, frame);
-            CritterTranslate(child, move);
-            CritterRotate(child, move);
-        }
-        CritterLookAtPlayer(child, move);
+        CritterUpdateChild(child);
     }
 
     floorHit = FloorCollide(c->vel, 0, 0, 2, 5.0f,
@@ -4455,6 +4465,7 @@ static inline void CritGetTgtPrintInfo(Critter *c, f32 *angptr, f32 *distptr,
 {
     f32 dist;
     f32 ang;
+    f32 rad;
 
     ang = -1.0f;
     dist = ang;
@@ -4463,13 +4474,13 @@ static inline void CritGetTgtPrintInfo(Critter *c, f32 *angptr, f32 *distptr,
         if ((f64)dist >= 1e21) {
             dist = ang;
         }
-        ang = (f32)(0.31830988614222805 *
-                    (180.0 * (f64)acosf((f32)(
+        rad = acosf((f32)(
                         (f64)c->targets[0].dp < -1.0
                             ? -1.0
                             : ((f64)c->targets[0].dp > 1.0
                                    ? 1.0
-                                   : (f64)c->targets[0].dp)))));
+                                   : (f64)c->targets[0].dp)));
+        ang = (f32)(0.31830988614222805 * (180.0 * (f64)rad));
     }
     if (c->unk11C >= 0) {
         sprintf(mvstr, "P%d", c->unk11C);
@@ -5430,7 +5441,7 @@ Critter *CritterLineCollide(f32 *origin, f32 *forward, f32 dotThresh,
             cur = cur->next;
         } else {
             i++;
-            for (; i < count; i++) {
+            for (; i < lbl_8034466C; i++) {
                 cur = &pool[i];
                 if (cur->state >= 2 && cur->parent == NULL) {
                     break;
@@ -6645,6 +6656,7 @@ static inline void CritterDamagePlayerInline(Player *player, Critter *c,
 static void CritterReleasePlayer(Critter *c, CritterDamageDef *damageDef, f32 *dir, s32 held)
 {
     Player *pp;
+    s32 flags;
 
     pp = &gPlayers[held];
     PlayerUnsetParent(pp);
@@ -6656,9 +6668,8 @@ static void CritterReleasePlayer(Critter *c, CritterDamageDef *damageDef, f32 *d
     dir[0] = dir[0] * damageDef->minSpeed;
     dir[1] = dir[1] * damageDef->minSpeed;
     dir[2] = dir[2] * damageDef->minSpeed;
-    CritterDamagePlayer(pp, c, damageDef,
-                        DMG_THROWN | DMG_BLOWNAWAY | DMG_KNOCKBACK, dir, 0.5f,
-                        0);
+    flags = DMG_THROWN | DMG_BLOWNAWAY | DMG_KNOCKBACK;
+    CritterDamagePlayer(pp, c, damageDef, flags, dir, 0.5f, 0);
     c->unk128 = -1;
 }
 
@@ -6673,7 +6684,8 @@ static void CritterSetDifficulty(Critter *c)
 
     rateBase = 0.5f;
     rateScale = 4.5f;
-    ratio = c->health /
+    speed = c->health;
+    ratio = speed /
             (1.0 + c->hdr->maxHealth *
                        gCurLevel->ene_health);
     speed = 1.0 - ratio;
