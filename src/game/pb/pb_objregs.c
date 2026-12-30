@@ -447,8 +447,7 @@ static s32 sNumTevStages;
  * (Xbox counterpart: sFlushSubVertBuffer.) */
 void pbDrawVerts(s32 count, u8* verts)
 {
-    s32 o1;
-    s32 o2;
+    s32 i;
     PbVtx* v;
 
     if (count >= 3) {
@@ -458,19 +457,13 @@ void pbDrawVerts(s32 count, u8* verts)
             GXSetCullMode(sCullModeTable[cull]);
         }
         GXBegin(0x98, 0, (u16)count);
-        o1 = 0;
-        o2 = 0;
-        for (; count > 0; count--) {
-            v = (PbVtx*)(verts + o1);
+        for (i = 0; i < count; i++) {
+            v = &((PbVtx*)verts)[i];
             GXPosition3f32(v->x, v->y, v->z);
             GXColor4u8(v->c[0], v->c[1], v->c[2], v->c[3]);
             GXTexCoord2f32(v->uv[0], v->uv[1]);
             if (sVtxFormat == 1) {
                 GXTexCoord2f32(v->uv[2], v->uv[3]);
-                o2 += 0x24;
-                o1 = o2;
-            } else {
-                o1 += 0x24;
             }
         }
     }

@@ -21,7 +21,8 @@
  * buffer allocator + bring-up hooks stay fn_<addr> because pb_global.c (already
  * Matching) and pb_window/mb_* reference them by that name.
  *
- * NonMatching: ten of twelve bodies are native-exact. The semaphore statics
+ * NonMatching: eleven of twelve bodies are native-exact; pbObjTexSub still
+ * loads texchangeidx two instructions late. The semaphore statics
  * and short status literals are recovered; most data and BSS remain extern.
  * Code, remaining data ownership and the init reservation still need closure.
  */
@@ -273,18 +274,18 @@ void fn_800C38A0(void)
  * us remove the two padding arrays without changing the native object. */
 u32* fn_800C38C0(f32* a, MBObject* obj, u32* buffer)
 {
-    int pcount;
+    PBModel* t;
     PBRomObjectView* def;
+    PBSubObject* prim;
     int hi;
     u32* v1c;
+    u32 flags;
+    u32 packed;
+    int pcount;
     int tex;
     int lodk;
     int lmidx;
-    u32 packed;
-    PBSubObject* prim;
     int stride;
-    PBModel* t;
-    u32 flags;
     PBGlobal* g = gWinGlobals;
 
     packed = obj->index;
