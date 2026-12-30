@@ -25,7 +25,7 @@ struct worldobj;
  *   worldcol.c FloorCollide  clears the word at +0x44 before probing, and
  *                            takes the record by pointer (`FloorCollisionResult*
  *                            result`), so it is one record and not a bare array.
- *   worldcol.c WorldCollide  +0x738/+0x73C load lbl_80344164 with lfs and
+ *   worldcol.c WorldCollide  +0x738/+0x73C load col_dist with lfs and
  *                            store it at result+0x40 with stfs. WorldObjCollide
  *                            +0x364..+0x384 keeps the smaller CTriListCollide
  *                            return there. This is a float selection score,
