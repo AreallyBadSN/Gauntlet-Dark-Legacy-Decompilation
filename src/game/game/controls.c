@@ -841,8 +841,7 @@ s32 assign_controller(s32 pad)
     if (lbl_803445D8 != 0) {
         return -1;
     }
-    p = &lbl_8011A268[pad];
-    if (*p >= 0) {
+    if (*(p = &lbl_8011A268[pad]) >= 0) {
         return *p;
     }
     if (lbl_80344610[0] != 2) {
@@ -2205,6 +2204,20 @@ void init_controls(void)
     memset(&lbl_803445E8, 0, 4);
 }
 
+/* Ask for the connection only the first time a port is opened. The helper is
+ * inferred from the inlined code in MtapOpenPort; its name is ours. */
+static inline s32 MtapConnectOnce(s32 port)
+{
+    s32 ok;
+
+    if (lbl_80343BE0[port] == 0) {
+        ok = sceMtapGetConnection(port);
+        lbl_80343BE0[port] = 1;
+        return ok;
+    }
+    return 1;
+}
+
 /* 0x80034B3C  bring one multitap port up (joyGetStatus pump + open) */
 void MtapOpenPort(s32 port, s32 flag)
 {
@@ -2219,12 +2232,7 @@ void MtapOpenPort(s32 port, s32 flag)
             if (lbl_80344610[port] != 2 && lbl_80240AC8[port * 4] == 0) {
                 lbl_803445E0 = 1;
                 lbl_803445E4 = 0x3E9;
-                if (lbl_80343BE0[port] == 0) {
-                    ok = sceMtapGetConnection(port);
-                    lbl_80343BE0[port] = 1;
-                } else {
-                    ok = 1;
-                }
+                ok = MtapConnectOnce(port);
                 lbl_803445E4 = 0x3EA;
                 if (ok != 0) {
                     ok = sceMtapPortOpen(port);
