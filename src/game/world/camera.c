@@ -549,6 +549,24 @@ void LookInDirection(f32* dir, u32 matAddress)
         }                                                                      \
     } while (0)
 
+static inline void RunCameras(Camera* camera)
+{
+    s32 i;
+
+    for (i = 0; i < 6; i++, camera++) {
+        if (camera->state == 1) {
+            if ((gGameBusy | gGameplayPauseTimer) == 0) {
+                lbl_803443F4 = 0;
+                camera_init_for_gamemode(i);
+                camera_run_mode(i);
+            }
+            if (camera->c_mode != CAM_OFF) {
+                ProcCamera_8002E548(i, lbl_803444DC);
+            }
+        }
+    }
+}
+
 /* Project camera targets, advance each active camera, then refresh the
  * renderer-facing camera matrices. */
 void do_camera(void)
@@ -558,7 +576,6 @@ void do_camera(void)
     s32 projectedIndex;
     s32 limitedIndex;
     s32 cameraIndex;
-    Camera* camera;
     CameraTarget* projectedTarget;
     CameraTarget* limitedTarget;
     u8 unused[8];
@@ -606,20 +623,7 @@ void do_camera(void)
         lbl_803443F8 -= gFrameTicks;
     }
 
-    moving = cameraIndex = 0;
-    camera = state->cameras;
-    for (; cameraIndex < 6; cameraIndex++, camera++) {
-        if (camera->state == 1) {
-            if ((gGameBusy | gGameplayPauseTimer) == 0) {
-                lbl_803443F4 = moving;
-                camera_init_for_gamemode(cameraIndex);
-                camera_run_mode(cameraIndex);
-            }
-            if (camera->c_mode != CAM_OFF) {
-                ProcCamera_8002E548(cameraIndex, lbl_803444DC);
-            }
-        }
-    }
+    RunCameras(state->cameras);
 
     limitedTarget = state->targets;
     for (limitedIndex = 0; limitedIndex < 15;
@@ -4094,7 +4098,6 @@ typedef union ClockInputPair {
 extern ClockInputPair gControllerButtons;
 extern ClockInputPair sPreviousFlags;
 extern s32 sFlags;
-extern s32 lbl_803445D4;
 extern Player gPlayers[];
 
 typedef struct MissileInfo {
@@ -4301,7 +4304,7 @@ void DiffRate_8002951C(s32 camIdx)
 {
     f32* camState = (f32*)gCameraState;
     register f32* state5 = camState + 5;
-    Camera* cam = (Camera*)((u8*)gCameraState + camIdx * 396 + 0xC8);
+    Camera* cam = (Camera*)((u8*)gCameraState + 0xC8) + camIdx;
     f32 prevYaw = cam->pyr[1];
     f32 rate;
     f32 curYaw;
@@ -4313,8 +4316,8 @@ void DiffRate_8002951C(s32 camIdx)
     camState[5] = camState[4];
     camState[4] = prevYaw;
     CameraSupervisor(camIdx);
-    rate = lbl_8034444C * (f32)gFrameTicks;
     yawDelta = lbl_80344534 - cam->pyr[1];
+    rate = lbl_8034444C * (f32)gFrameTicks;
     *(u32*)&yawDelta = *(u32*)&yawDelta & 0x7FFFFFFF;
 
     if (lbl_80344400 > 0 && cam->pyr[1] != lbl_80344534) {
@@ -4737,12 +4740,10 @@ deactivate_previous:
 void cam_orient_to_80029E8C(s32 camIdx)
 {
     u8* gcs = (u8*)gCameraState;
-    Camera* cam = (Camera*)(gcs + camIdx * 396);
+    Camera* cam = (Camera*)(gcs + CAMERA_STATE_CAMERAS_OFF) + camIdx;
     f32 mat[16];
     f32 vec[3];
     f32 out[3];
-
-    cam = (Camera*)((u8*)cam + 0xC8);
 
     if (lbl_803447B8 != 0 || lbl_803447B4 != 0 || gNumTransmitters == 0) {
         return;
@@ -4854,11 +4855,12 @@ void write_stage_info(s32 mode);
 s32 init_game_cam(s32 camIdx)
 {
     u8* gcs = (u8*)gCameraState;
-    Camera* cam = (Camera*)(gcs + camIdx * 396 + 0xC8);
+    Camera* cam = (Camera*)(gcs + 0xC8) + camIdx;
     s32 prevTimer;
     u8* level = (u8*)gCurLevel->camera;
     s32 reached = 2;
     f32 dx, dy, dz;
+    f32 attn_dx, attn_dy, attn_dz;
     f32 len;
     f32 posDistance;
     u8 tail[20];
@@ -4901,13 +4903,10 @@ s32 init_game_cam(s32 camIdx)
     }
 
     if (gScriptedCameraState == 1) {
-        dy = *(f32*)(gcs + CAMERA_STATE_CAMERAS_OFF + offsetof(Camera, wpos[1])) - cam[0].wpos[1];
         dx = *(f32*)(gcs + CAMERA_STATE_CAMERAS_OFF + offsetof(Camera, wpos[0])) - cam[0].wpos[0];
+        dy = *(f32*)(gcs + CAMERA_STATE_CAMERAS_OFF + offsetof(Camera, wpos[1])) - cam[0].wpos[1];
         dz = *(f32*)(gcs + CAMERA_STATE_CAMERAS_OFF + offsetof(Camera, wpos[2])) - cam[0].wpos[2];
-        len = dy * dy;
-        len = dx * dx + len;
-        len = dz * dz + len;
-        if (len > lbl_80345EC8) {
+        if ((len = dx * dx + dy * dy + dz * dz) > lbl_80345EC8) {
             g = __frsqrte((f64)len);
             g = lbl_80345F18 * g * (lbl_80345F20 - (f64)len * (g * g));
             g = lbl_80345F18 * g * (lbl_80345F20 - (f64)len * (g * g));
@@ -4935,13 +4934,10 @@ s32 init_game_cam(s32 camIdx)
         cam[0].wpos[1] = cam[0].wpos[1] + dy;
         cam[0].wpos[2] = cam[0].wpos[2] + dz;
 
-        dy = *(f32*)(gcs + CAMERA_STATE_CAMERAS_OFF + offsetof(Camera, attn[1])) - cam[0].attn[1];
-        dx = *(f32*)(gcs + CAMERA_STATE_CAMERAS_OFF + offsetof(Camera, attn[0])) - cam[0].attn[0];
-        dz = *(f32*)(gcs + CAMERA_STATE_CAMERAS_OFF + offsetof(Camera, attn[2])) - cam[0].attn[2];
-        len = dy * dy;
-        len = dx * dx + len;
-        len = dz * dz + len;
-        if (len > lbl_80345EC8) {
+        attn_dx = *(f32*)(gcs + CAMERA_STATE_CAMERAS_OFF + offsetof(Camera, attn[0])) - cam[0].attn[0];
+        attn_dy = *(f32*)(gcs + CAMERA_STATE_CAMERAS_OFF + offsetof(Camera, attn[1])) - cam[0].attn[1];
+        attn_dz = *(f32*)(gcs + CAMERA_STATE_CAMERAS_OFF + offsetof(Camera, attn[2])) - cam[0].attn[2];
+        if ((len = attn_dx * attn_dx + attn_dy * attn_dy + attn_dz * attn_dz) > lbl_80345EC8) {
             g = __frsqrte((f64)len);
             g = lbl_80345F18 * g * (lbl_80345F20 - (f64)len * (g * g));
             g = lbl_80345F18 * g * (lbl_80345F20 - (f64)len * (g * g));
@@ -4958,15 +4954,15 @@ s32 init_game_cam(s32 camIdx)
             if (len > lbl_80345FE0) {
                 len = lbl_80345F80;
             }
-            dx = dx * len;
-            dy = dy * len;
-            dz = dz * len;
+            attn_dx = attn_dx * len;
+            attn_dy = attn_dy * len;
+            attn_dz = attn_dz * len;
         } else {
             reached = reached - 1;
         }
-        cam[0].attn[0] = cam[0].attn[0] + dx;
-        cam[0].attn[1] = cam[0].attn[1] + dy;
-        cam[0].attn[2] = cam[0].attn[2] + dz;
+        cam[0].attn[0] = cam[0].attn[0] + attn_dx;
+        cam[0].attn[1] = cam[0].attn[1] + attn_dy;
+        cam[0].attn[2] = cam[0].attn[2] + attn_dz;
 
         if (reached <= 0) {
             if (lbl_8034440C != 0) {
@@ -5003,8 +4999,7 @@ s32 init_game_cam(s32 camIdx)
                 }
                 cam->state = 0;
                 if ((gControllerButtons.both & 4) != 0) {
-                    lbl_803445D4 = lbl_803445D4 | 4;
-                    *(volatile s32*)&sPreviousFlags.word.buttons = sPreviousFlags.word.buttons;
+                    sPreviousFlags.both |= 4;
                 }
                 return 0;
             }

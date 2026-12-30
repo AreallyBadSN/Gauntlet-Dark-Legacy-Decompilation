@@ -39,7 +39,7 @@
 
 /* --- external subsystem callees (names already mapped elsewhere) --- */
 extern void* FindWORLDOBJ();
-extern int   ResolveWorldData(int a, int b);
+extern void  ResolveWorldData(s32 worldlevel);
 extern int   AtreeMatch(void* obj, char* name, int flag);
 extern s32   CaptionText(s32 a, s32 b, s32 c, s32 d, s32 e);
 extern void  CaptionTextReset(void);
@@ -334,12 +334,26 @@ void towerUpdateCurWorldObj(void) {
 #define ITEM_DATA_RUNE_OFF   0xE0
 #define ITEM_INFO_VALUE_OFF  0x40
 
+/* Is any active player's current character flagged as near this rune? */
+static inline s32 PlayerNearRune(s32 rune) {
+    s32 i;
+
+    for (i = 0; i < 4; i++) {
+        Player* rec = &gPlayers[i];
+
+        if (rec->state != 0 &&
+            (rec->save.stuff[rec->character].rune_near & (1 << rune)) != 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Per-frame: if a rune/shard object (type1 sub13/sub10) is near and not yet
  * collected by any player, play the proximity audio cue. */
 void towerRuneNearAudio(void) {
     u8* obj;
     s32* node;
-    s32 i;
 
     if (sMusicTrackHi == 5 || sMusicTrackHi == 8) {
         return;
@@ -349,20 +363,8 @@ void towerRuneNearAudio(void) {
         node = *(s32**)obj;
         if (node[0] == 1 && node[1] == 13) {
             s32 rune = *(s32*)(obj + ITEM_DATA_RUNE_OFF);
-            s32 found;
 
-            for (i = 0; i < 4; i++) {
-                Player* rec = &gPlayers[i];
-
-                if (rec->state != 0 &&
-                    (rec->save.stuff[rec->character].rune_near & (1 << rune)) != 0) {
-                    found = 1;
-                    goto checkRune;
-                }
-            }
-            found = 0;
-        checkRune:
-            if (found == 0) {
+            if (PlayerNearRune(rune) == 0) {
                 fn_8009C3EC();
             }
             return;
@@ -491,6 +493,16 @@ int towerGetLevelFlag(u8* rec, int level) {
     return rec[offset + level + LEVEL_STATUS_BYTES_OFF];
 }
 
+/* Set a completion bit; if it was already set, set it in the next mask too.
+ * The helper is inferred from its two inlined copies; its name is ours. */
+static inline void RecordLevelMask(Player* rec, s32 set, s32 mask) {
+    if ((rec->save.stuff[rec->character].level_masks[set] & mask) != 0) {
+        rec->save.stuff[rec->character].level_masks[set + 1] |= mask;
+    } else {
+        rec->save.stuff[rec->character].level_masks[set] |= mask;
+    }
+}
+
 /* Record level/boss completion across players (ResolveWorldData, sets
  * masks 0xDDC-0xDE2 and status byte 0x1CD0). */
 void towerRecordLevelBeaten(int level, int world) {
@@ -498,7 +510,7 @@ void towerRecordLevelBeaten(int level, int world) {
 
     lbl_803448A8 = world;
     lbl_803448AC = level;
-    ResolveWorldData((level << 8) | (world & 0xFF), world);
+    ResolveWorldData((level << 8) | (world & 0xFF));
     for (i = 0; i < 4; i++) {
         Player* rec = &gPlayers[i];
         s32 state = rec->state;
@@ -510,27 +522,14 @@ void towerRecordLevelBeaten(int level, int world) {
             s16 lvl = *(s16*)((u8*)gCurLevel + offsetof(level_data, rune));
 
             if (lvl > 0) {
-                int bit = lvl - 1;
-                int mask = 1 << bit;
-
-                if ((rec->save.stuff[rec->character].level_masks[0] & mask) != 0) {
-                    rec->save.stuff[rec->character].level_masks[1] |= mask;
-                } else {
-                    rec->save.stuff[rec->character].level_masks[0] |= mask;
-                }
+                RecordLevelMask(rec, 0, 1 << (lvl - 1));
             }
         }
         {
             s16 boss = *(s16*)((u8*)gCurLevel + offsetof(level_data, legend));
 
             if (boss > 0) {
-                int mask = 1 << boss;
-
-                if ((rec->save.stuff[rec->character].level_masks[2] & mask) != 0) {
-                    rec->save.stuff[rec->character].level_masks[3] |= mask;
-                } else {
-                    rec->save.stuff[rec->character].level_masks[2] |= mask;
-                }
+                RecordLevelMask(rec, 2, 1 << boss);
             }
         }
         ((u8*)rec)[rec->character * 14 + level + LEVEL_STATUS_BYTES_OFF] |= (1 << world);

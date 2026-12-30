@@ -10,9 +10,11 @@
  * (called from the world/collision code at CTriListCollide); everything else
  * (the vector-frame transforms and the point/line distance helpers) is static.
  *
- * NOTE: this TU is wired NonMatching.  The bodies below are faithful, compiling
- * reconstructions of the disassembly's data-flow, not yet byte-matched; the
- * heavy collision routines carry best-effort bodies.
+ * Vectors have four components, as on the Xbox and the PS2; the fourth one is
+ * never used here.  MWCC gives every local its stack place in declaration
+ * order.  A variable that lives in a register takes no room, one that is
+ * optimised away leaves its size behind.  The `unused` bytes below stand for
+ * such variables that are still unknown.
  *
  * This TU owns .sdata2 0x80345D40-0x80345DB8 (splits.txt): MWCC emits the
  * 116-byte literal pool below, followed by four bytes of alignment padding.
@@ -20,16 +22,21 @@
  * at 0x80345D70 and made the remaining nine literals look like foreign globals;
  * an extracted object's undefined symbols alone do not prove TU ownership. */
 
-typedef struct Vec {
+/* Three components, only inside the triangle record. */
+typedef struct Vec3 {
     f32 x, y, z;
+} Vec3;
+
+typedef struct Vec {
+    f32 x, y, z, w;
 } Vec;
 
 typedef struct WorldTri {
     s16 layerLo;
     s16 layerHi;
     f32 scale;
-    Vec norm;
-    Vec center;
+    Vec3 norm;
+    Vec3 center;
     s16 x0;
     s16 z0;
     s16 x1;
@@ -55,10 +62,9 @@ static f32  LineLineDist3D2D(Vec* a0, Vec* a1, Vec* out,
 static f32  LineLineDist(Vec* pointB, Vec* dirB, Vec* out,
                          Vec* pointA, Vec* dirA, f32 lenB, f32 lenA);
 static f32  PointLineDist2D(Vec* p0, Vec* p1, Vec* dir, Vec* out);
+
 /* Four-refinement form from MSL math_ppc.h's sqrtf_accurate. The volatile
- * float is its single-precision rounding round-trip, not stack filler.
- * Keeping the inline argument/local boundary recovers the caller's value
- * lifetimes. LineLineDist3D2D's older expansion is still unresolved below. */
+ * float is its single-precision rounding round-trip, not stack filler. */
 static inline f32 sqrtf_accurate(f32 x) {
     volatile f32 y;
     if (x > 0.0f) {
@@ -83,48 +89,38 @@ static inline f32 btri_fabsf(f32 x) {
 /* single triangle, returning the hit fraction (-1 when no hit).       */
 /* ------------------------------------------------------------------ */
 s32 TriLineCol(WorldTri* tri, Vec* out) {
-    u8 padHigh[20];
+    Vec center;
     Vec norm;
-    u8 pad3[4];
     Vec tpB;
-    u8 pad2[4];
     Vec tpA;
-    u8 pad1[4];
     Vec v1;
-    u8 pad0[4];
-    f32 cx;
-    f32 cy;
-    f32 cz;
-    f32 v3x;
-    f32 v3z;
+    Vec hit;
+    f32 num;
     f32 dx1;
     f32 dz1;
-    f32 tpx;
-    f32 tpz;
     f32 t;
     f32 x0;
     f32 z0;
     f32 x1;
     f32 z1;
-    u8 unused[8];
 
-    cx = tri->center.x;
-    cy = tri->center.y;
-    cz = tri->center.z;
+    center.x = tri->center.x;
+    center.y = tri->center.y;
+    center.z = tri->center.z;
     norm.x = tri->norm.x;
     norm.y = tri->norm.y;
     norm.z = tri->norm.z;
-    v1.x = lbl_8023F7E8[4] - cx;
-    v1.y = lbl_8023F7E8[5] - cy;
-    v1.z = lbl_8023F7E8[6] - cz;
+    v1.x = lbl_8023F7E8[4] - center.x;
+    v1.y = lbl_8023F7E8[5] - center.y;
+    v1.z = lbl_8023F7E8[6] - center.z;
     BodyVectorNorm(&v1, &tpB, &norm, tri->scale);
     if ((f64)tpB.y < 0.0) {
         return 0;
     }
 
-    v1.x = lbl_8023F7E8[0] - cx;
-    v1.y = lbl_8023F7E8[1] - cy;
-    v1.z = lbl_8023F7E8[2] - cz;
+    v1.x = lbl_8023F7E8[0] - center.x;
+    v1.y = lbl_8023F7E8[1] - center.y;
+    v1.z = lbl_8023F7E8[2] - center.z;
     BodyVectorNorm(&v1, &tpA, &norm, tri->scale);
     if (tpB.y < tpA.y) {
         return 0;
@@ -144,11 +140,11 @@ s32 TriLineCol(WorldTri* tri, Vec* out) {
         } else {
             t = btri_fabsf(tpB.y) / sum;
         }
-        tpx = dx1 * t + tpB.x;
-        tpz = dz1 * t + tpB.z;
+        hit.x = dx1 * t + tpB.x;
+        hit.z = dz1 * t + tpB.z;
     } else {
-        tpx = tpB.x;
-        tpz = tpB.z;
+        hit.x = tpB.x;
+        hit.z = tpB.z;
     }
 
     x0 = (f32)((f64)tri->x0 * 0.015625);
@@ -156,24 +152,24 @@ s32 TriLineCol(WorldTri* tri, Vec* out) {
     x1 = (f32)((f64)tri->x1 * 0.015625);
     z1 = (f32)((f64)tri->z1 * 0.015625);
 
-    v3x = x0 * tpz - z0 * tpx;
-    if ((f64)v3x > 0.0) {
+    num = x0 * hit.z - z0 * hit.x;
+    if ((f64)num > 0.0) {
         return 0;
     }
-    v3x = (x1 - x0) * (tpz - z0) - (z1 - z0) * (tpx - x0);
-    if ((f64)v3x > 0.0) {
+    num = (x1 - x0) * (hit.z - z0) - (z1 - z0) * (hit.x - x0);
+    if ((f64)num > 0.0) {
         return 0;
     }
-    v3z = -x1 * (tpz - z1) - (-z1 * (tpx - x1));
-    if ((f64)v3z > 0.0) {
+    num = -x1 * (hit.z - z1) - (-z1 * (hit.x - x1));
+    if ((f64)num > 0.0) {
         return 0;
     }
 
     if (out != 0) {
-        WorldVectorNorm(out, tpx, 0.0f, tpz, tri->scale, &norm);
-        out->x += cx;
-        out->y += cy;
-        out->z += cz;
+        WorldVectorNorm(out, hit.x, 0.0f, hit.z, tri->scale, &norm);
+        out->x += center.x;
+        out->y += center.y;
+        out->z += center.z;
     }
     return 1;
 }
@@ -183,27 +179,18 @@ s32 TriLineCol(WorldTri* tri, Vec* out) {
 /* on the LineLineDist3D2D edge tests and the frame transforms.        */
 /* ------------------------------------------------------------------ */
 f32 BTriLineCol(WorldTri* tri, Vec* out, f32 radius) {
-    u8 highFrame[24];
+    u8 unused0[20];
     Vec norm;
-    u8 padI[4];
     Vec tpB;
-    u8 padH[4];
     Vec tpA;
-    u8 padG[4];
     Vec v1;
-    u8 padF[4];
     Vec o2;
-    u8 padE[8];
+    u8 unused1[4];
     Vec zero2;
-    u8 padD[4];
     Vec ex0;
-    u8 padC[4];
     Vec ex1;
-    u8 padB[4];
-    struct {
-        Vec value;
-        u8 pad[8];
-    } tmp1;
+    u8 unused2[8];
+    Vec tmp1;
     f32 r2;
     f32 dist;
     f32 cx;
@@ -211,7 +198,6 @@ f32 BTriLineCol(WorldTri* tri, Vec* out, f32 radius) {
     f32 cz;
     f32 px;
     f32 pz;
-    f32 zero;
     f32 dx;
     f32 dz;
     f32 num;
@@ -231,14 +217,14 @@ f32 BTriLineCol(WorldTri* tri, Vec* out, f32 radius) {
     v1.z = lbl_8023F7E8[6] - cz;
     BodyVectorNorm(&v1, &tpB, &norm, tri->scale);
     if ((f64)tpB.y < 0.0) {
-        return (-1.0f);
+        return -1.0f;
     }
     v1.x = lbl_8023F7E8[0] - cx;
     v1.y = lbl_8023F7E8[1] - cy;
     v1.z = lbl_8023F7E8[2] - cz;
     BodyVectorNorm(&v1, &tpA, &norm, tri->scale);
     if (tpB.y < tpA.y) {
-        return (-1.0f);
+        return -1.0f;
     }
     r2 = radius * radius;
     if ((tpB.y > 0.0 && tpA.y > 0.0) ||
@@ -246,7 +232,7 @@ f32 BTriLineCol(WorldTri* tri, Vec* out, f32 radius) {
          tpA.y < 0.0)) {
         if ((tpB.y > radius && tpA.y > radius) ||
             (tpB.y < -radius && tpA.y < -radius)) {
-            return (-1.0f);
+            return -1.0f;
         }
         cross = 0;
     } else {
@@ -256,7 +242,7 @@ f32 BTriLineCol(WorldTri* tri, Vec* out, f32 radius) {
         cross = 1;
         dx = tpA.x - tpB.x;
         dz = tpA.z - tpB.z;
-        if ((f64)fqdist(dx, dz) > (0.001)) {
+        if ((f64)fqdist(dx, dz) > 0.001) {
             sum = btri_fabsf(tpB.y) + btri_fabsf(tpA.y);
             if (0.0 == sum) {
                 cross = 0;
@@ -286,29 +272,29 @@ f32 BTriLineCol(WorldTri* tri, Vec* out, f32 radius) {
         }
         num = (ex1.x - ex0.x) * (pz - ex0.z) - (ex1.z - ex0.z) * (px - ex0.x);
         if ((f64)num > 0.0) {
-            d = LineLineDist3D2D(&tpB, &tpA, &tmp1.value, &ex0, &ex1, 1);
+            d = LineLineDist3D2D(&tpB, &tpA, &tmp1, &ex0, &ex1, 1);
             if (cross != 0 || d < dist) {
                 dist = d;
-                o2.x = tmp1.value.x;
-                o2.y = tmp1.value.y;
-                o2.z = tmp1.value.z;
+                o2.x = tmp1.x;
+                o2.y = tmp1.y;
+                o2.z = tmp1.z;
             }
             cross = 0;
         }
         num = -ex1.x * (pz - ex1.z) - (-ex1.z * (px - ex1.x));
         if ((f64)num > 0.0) {
-            d = LineLineDist3D2D(&tpB, &tpA, &tmp1.value, &zero2, &ex1, 1);
+            d = LineLineDist3D2D(&tpB, &tpA, &tmp1, &zero2, &ex1, 1);
             if (cross != 0 || d < dist) {
                 dist = d;
-                o2.x = tmp1.value.x;
-                o2.y = tmp1.value.y;
-                o2.z = tmp1.value.z;
+                o2.x = tmp1.x;
+                o2.y = tmp1.y;
+                o2.z = tmp1.z;
             }
             cross = 0;
         }
         if (cross == 0) {
             if (dist > r2) {
-                return (-1.0f);
+                return -1.0f;
             }
         } else {
             o2.x = px;
@@ -403,7 +389,7 @@ f32 BTriLineCol(WorldTri* tri, Vec* out, f32 radius) {
                 o2.z = tmp2.z;
             }
             if (dist > r2) {
-                return (-1.0f);
+                return -1.0f;
             }
         }
     }
@@ -517,22 +503,17 @@ static void WorldVectorNorm(Vec* out, f32 x, f32 y, f32 z, f32 c,
 /* passes: computes both the full 3D distance (LineLineDist) and the   */
 /* projected 2D distance (PointLineDist2D) and returns the smaller.    */
 /* ------------------------------------------------------------------ */
-#pragma opt_propagation off
 static f32 LineLineDist3D2D(Vec* a0, Vec* a1, Vec* out,
                             Vec* b0, Vec* b1, s32 flattenY) {
-    f64 highPad;
     Vec da;
-    f32 daPad;
     Vec db;
-    f32 middle0;
-    f32 middle1;
+    f32 length;
     u8 unused[8];
     Vec point;
-    struct {
-        f32 pad[3];
-        f32 result;
-    } sqrtLocal;
-    register f32 length;
+    f32 lenB;
+    f32 lenA;
+    f32 distance;
+    f32 y;
 
     da.x = a1->x - a0->x;
     da.y = a1->y - a0->y;
@@ -541,91 +522,48 @@ static f32 LineLineDist3D2D(Vec* a0, Vec* a1, Vec* out,
     db.y = b1->y - b0->y;
     db.z = b1->z - b0->z;
 
-    length = da.x * da.x + da.z * da.z;
-    if (length > 0.0f) {
-        f64 guess;
-        guess = __frsqrte((f64)length);
-        guess = (0.5) * guess *
-                ((3.0) - guess * guess * length);
-        guess = (0.5) * guess *
-                ((3.0) - guess * guess * length);
-        guess = (0.5) * guess *
-                ((3.0) - guess * guess * length);
-        sqrtLocal.result =
-            (f32)(length *
-                  ((0.5) * guess *
-                   ((3.0) - guess * guess * length)));
-        length = sqrtLocal.result;
-    }
-
-    if ((f64)length < (0.001)) {
-        f32 y;
-        register f32 absA1;
-        register f32 absA0;
-        f64 absPad;
-        f32 distance = PointLineDist2D(a0, b0, &db, out);
-
+    length = sqrtf_accurate(da.x * da.x + da.z * da.z);
+    if (length < 0.001) {
+        distance = PointLineDist2D(a0, b0, &db, out);
         if (flattenY != 0) {
             y = 0.0f;
+        } else if (btri_fabsf(a0->y) <= btri_fabsf(a1->y)) {
+            y = a0->y;
         } else {
-            sqrtLocal.pad[1] = a1->y;
-            *(u32*)&sqrtLocal.pad[1] &= 0x7fffffff;
-            absA0 = a0->y;
-            absA1 = sqrtLocal.pad[1];
-            sqrtLocal.pad[2] = absA0;
-            *(u32*)&sqrtLocal.pad[2] &= 0x7fffffff;
-            if (sqrtLocal.pad[2] <= absA1) {
-                y = a0->y;
-            } else {
-                y = a1->y;
-            }
+            y = a1->y;
         }
         out->y = 0.0f;
         return y * y + distance;
     }
 
-    {
-        register f32 zero;
-        register f32 z;
-        f32 lenB;
-        f32 lenA;
-
-        point.x = b0->x;
-        point.y = b0->y;
-        z = b0->z;
-        zero = 0.0f;
-        point.z = z;
-        point.y = zero;
-        db.y = zero;
-        lenB = SlowNormalVector(&db);
-        lenA = SlowNormalVector(&da);
-        return LineLineDist(&point, &db, out, a0, &da, lenB, lenA);
-    }
+    point.x = b0->x;
+    point.y = b0->y;
+    point.z = b0->z;
+    point.y = 0.0f;
+    db.y = 0.0f;
+    lenB = SlowNormalVector(&db);
+    lenA = SlowNormalVector(&da);
+    return LineLineDist(&point, &db, out, a0, &da, lenB, lenA);
 }
-#pragma opt_propagation reset
 
 /* ------------------------------------------------------------------ */
 /* Squared point-to-segment distance, with an optional closest point. */
 /* ------------------------------------------------------------------ */
 /* PointLineDist is named in BTRICOL.OBJ and the PS2 build (0x0011A458).
- * Its four calls below are inlined in GC. The two differences have separate
- * expression lifetimes; the fallback point belongs to this helper. Only XYZ
- * are accessed by GC, unlike the four-component PS2/Xbox vector storage. */
+ * Its four calls below are inlined in GC. */
 static inline f32 PointLineDist(Vec* pt, Vec* Lpt, Vec* Ldir, f32 Llen, Vec* col)
 {
+    Vec delta;
     Vec tvec;
     f32 dist;
 
     if (col == NULL) {
         col = &tvec;
     }
-    {
-        Vec delta;
-        delta.x = pt->x - Lpt->x;
-        delta.y = pt->y - Lpt->y;
-        delta.z = pt->z - Lpt->z;
-        dist = delta.z * Ldir->z + (delta.x * Ldir->x + delta.y * Ldir->y);
-    }
+    delta.x = pt->x - Lpt->x;
+    delta.y = pt->y - Lpt->y;
+    delta.z = pt->z - Lpt->z;
+    dist = delta.x * Ldir->x + delta.y * Ldir->y + delta.z * Ldir->z;
     if (dist < 0.0f) {
         col->x = Lpt->x;
         col->y = Lpt->y;
@@ -639,19 +577,26 @@ static inline f32 PointLineDist(Vec* pt, Vec* Lpt, Vec* Ldir, f32 Llen, Vec* col
         col->y = Lpt->y + Ldir->y * dist;
         col->z = Lpt->z + Ldir->z * dist;
     }
-    {
-        Vec delta;
-        delta.x = col->x - pt->x;
-        delta.y = col->y - pt->y;
-        delta.z = col->z - pt->z;
-        return delta.z * delta.z + (delta.x * delta.x + delta.y * delta.y);
-    }
+    delta.x = col->x - pt->x;
+    delta.y = col->y - pt->y;
+    delta.z = col->z - pt->z;
+    return delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
 }
 
-/* Squared segment-to-segment distance; out is the closest point on B.
- * dvec/v_cross and the endpoint vectors are corroborated by BTRICOL's PDB
- * locals. The helper boundaries replace the old oversized point containers
- * and caller reservations; remaining instruction differences are unresolved. */
+/* Determinant of three vectors, named in the Xbox BTRICOL.OBJ; inlined in GC. */
+static inline f32 Det3Vectors(Vec* a, Vec* b, Vec* c)
+{
+    f32 a1 = c->z * (a->x * b->y);
+    f32 a2 = c->x * (a->y * b->z);
+    f32 a3 = c->y * (a->z * b->x);
+    f32 b1 = a->z * (c->x * b->y);
+    f32 b2 = a->x * (c->y * b->z);
+    f32 b3 = a->y * (c->z * b->x);
+
+    return a1 + a2 + a3 - b1 - b2 - b3;
+}
+
+/* Squared segment-to-segment distance; out is the closest point on B. */
 static f32 LineLineDist(Vec* pointB, Vec* dirB, Vec* out,
                         Vec* pointA, Vec* dirA, f32 lenB, f32 lenA) {
     Vec dvec;
@@ -664,37 +609,25 @@ static f32 LineLineDist(Vec* pointB, Vec* dirB, Vec* out,
     f32 tB;
     f32 tA;
     f32 t;
+    f32 num;
     f32 inv;
     f32 dA2;
     f32 dB2;
 
-    v_cross.y = dirB->z * dirA->x - dirB->x * dirA->z;
-    v_cross.x = dirB->y * dirA->z - dirB->z * dirA->y;
-    v_cross.z = dirB->x * dirA->y - dirB->y * dirA->x;
-    denom = v_cross.x * v_cross.x + v_cross.y * v_cross.y;
-    denom = v_cross.z * v_cross.z + denom;
     dvec.x = pointA->x - pointB->x;
     dvec.y = pointA->y - pointB->y;
     dvec.z = pointA->z - pointB->z;
+    v_cross.x = dirB->y * dirA->z - dirB->z * dirA->y;
+    v_cross.y = dirB->z * dirA->x - dirB->x * dirA->z;
+    v_cross.z = dirB->x * dirA->y - dirB->y * dirA->x;
+    denom = v_cross.x * v_cross.x + v_cross.y * v_cross.y +
+            v_cross.z * v_cross.z;
     if (denom) {
         endB = NULL;
         endA = NULL;
-        inv = (f32)((1.0) / denom);
-        {
-            f32 a1 = v_cross.z * (dvec.x * dirA->y);
-            f32 a2 = v_cross.x * (dvec.y * dirA->z);
-            f32 a3 = v_cross.y * (dvec.z * dirA->x);
-            f32 b1 = dvec.z * (v_cross.x * dirA->y);
-            f32 b2 = dvec.x * (v_cross.y * dirA->z);
-            f32 b3 = dvec.y * (v_cross.z * dirA->x);
-            f32 num = a1 + a2;
-
-            num = a3 + num;
-            num = num - b1;
-            num = num - b2;
-            num = num - b3;
-            tB = inv * num;
-        }
+        inv = (f32)(1.0 / denom);
+        num = Det3Vectors(&dvec, dirA, &v_cross);
+        tB = inv * num;
         if (tB <= 0.0f) {
             endB = pointB;
         } else if (tB >= lenB) {
@@ -703,21 +636,8 @@ static f32 LineLineDist(Vec* pointB, Vec* dirB, Vec* out,
             tmpB.z = pointB->z + dirB->z * lenB;
             endB = &tmpB;
         }
-        {
-            f32 a1 = v_cross.z * (dvec.x * dirB->y);
-            f32 a2 = v_cross.x * (dvec.y * dirB->z);
-            f32 a3 = v_cross.y * (dvec.z * dirB->x);
-            f32 b1 = dvec.z * (v_cross.x * dirB->y);
-            f32 b2 = dvec.x * (v_cross.y * dirB->z);
-            f32 b3 = dvec.y * (v_cross.z * dirB->x);
-            f32 num = a1 + a2;
-
-            num = a3 + num;
-            num = num - b1;
-            num = num - b2;
-            num = num - b3;
-            tA = inv * num;
-        }
+        num = Det3Vectors(&dvec, dirB, &v_cross);
+        tA = inv * num;
         if (tA <= 0.0f) {
             endA = pointA;
         } else if (tA >= lenA) {
@@ -726,67 +646,62 @@ static f32 LineLineDist(Vec* pointB, Vec* dirB, Vec* out,
             tmpA.z = pointA->z + dirA->z * lenA;
             endA = &tmpA;
         }
-        if (endB == NULL && endA == NULL) {
-            goto interior;
-        }
-        if (endB != NULL) {
-            dB2 = PointLineDist(endB, pointA, dirA, lenA, NULL);
+        if (endB != NULL || endA != NULL) {
+            if (endB != NULL) {
+                dB2 = PointLineDist(endB, pointA, dirA, lenA, NULL);
+            } else {
+                dB2 = 1.0e21f;
+            }
+            if (endA != NULL) {
+                dA2 = PointLineDist(endA, pointB, dirB, lenB, out);
+            } else {
+                dA2 = 1.0e21f;
+            }
+            if (dB2 < dA2) {
+                out->x = endB->x;
+                out->y = endB->y;
+                out->z = endB->z;
+            } else {
+                dB2 = dA2;
+            }
         } else {
-            dB2 = (1.0e21f);
+            Vec delta;
+
+            out->x = pointB->x + dirB->x * tB;
+            out->y = pointB->y + dirB->y * tB;
+            out->z = pointB->z + dirB->z * tB;
+            tmpA.x = pointA->x + dirA->x * tA;
+            tmpA.y = pointA->y + dirA->y * tA;
+            tmpA.z = pointA->z + dirA->z * tA;
+            delta.x = tmpA.x - out->x;
+            delta.y = tmpA.y - out->y;
+            delta.z = tmpA.z - out->z;
+            dB2 = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
         }
-        if (endA != NULL) {
-            dA2 = PointLineDist(endA, pointB, dirB, lenB, out);
-        } else {
-            dA2 = (1.0e21f);
-        }
-        if (dB2 < dA2) {
-            out->x = endB->x;
-            out->y = endB->y;
-            out->z = endB->z;
-        } else {
-            dB2 = dA2;
-        }
-        goto done;
-    interior:
-        out->x = pointB->x + dirB->x * tB;
-        out->y = pointB->y + dirB->y * tB;
-        out->z = pointB->z + dirB->z * tB;
-        tmpA.x = pointA->x + dirA->x * tA;
-        tmpA.y = pointA->y + dirA->y * tA;
-        tmpA.z = pointA->z + dirA->z * tA;
-        dvec.y = tmpA.y - out->y;
-        dvec.x = tmpA.x - out->x;
-        dvec.z = tmpA.z - out->z;
-        dB2 = dvec.z * dvec.z + (dvec.x * dvec.x + (dvec.y * dvec.y));
-        goto done;
     } else {
-        t = dvec.y * dirB->y;
-        t = dvec.x * dirB->x + t;
-        t = dvec.z * dirB->z + t;
+        t = dvec.x * dirB->x + dvec.y * dirB->y + dvec.z * dirB->z;
         if (t < 0.0f) {
             dB2 = PointLineDist(pointB, pointA, dirA, lenA, NULL);
             out->x = pointB->x;
             out->y = pointB->y;
             out->z = pointB->z;
-            goto done;
         } else if (t >= lenB) {
             out->x = pointB->x + dirB->x * lenB;
             out->y = pointB->y + dirB->y * lenB;
             out->z = pointB->z + dirB->z * lenB;
             dB2 = PointLineDist(out, pointA, dirA, lenA, NULL);
-            goto done;
         } else {
+            Vec delta;
+
             out->x = pointB->x + dirB->x * t;
             out->y = pointB->y + dirB->y * t;
             out->z = pointB->z + dirB->z * t;
-            dvec.y = out->y - pointA->y;
-            dvec.x = out->x - pointA->x;
-            dvec.z = out->z - pointA->z;
-            dB2 = dvec.z * dvec.z + (dvec.x * dvec.x + (dvec.y * dvec.y));
-            goto done;
+            delta.x = out->x - pointA->x;
+            delta.y = out->y - pointA->y;
+            delta.z = out->z - pointA->z;
+            dB2 = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
         }
     }
-done:
     return dB2;
 }
 
@@ -795,16 +710,15 @@ done:
 /* with displacement dir, writing the closest point to *out. The     */
 /* normalization uses the four-refinement square-root inline above.   */
 /* ------------------------------------------------------------------ */
-#pragma opt_propagation off
 static f32 PointLineDist2D(Vec* p0, Vec* p1, Vec* dir, Vec* out) {
     Vec dirA;
+    Vec dvec;
     f32 length;
     f32 inverse;
     f32 distance;
 
     length = sqrtf_accurate(dir->x * dir->x + dir->z * dir->z);
-    if (0.0 == (f64)length) {
-        Vec dvec;
+    if (length == 0.0) {
         dvec.x = p1->x - p0->x;
         dvec.z = p1->z - p0->z;
         out->x = p1->x;
@@ -813,19 +727,14 @@ static f32 PointLineDist2D(Vec* p0, Vec* p1, Vec* dir, Vec* out) {
         return dvec.x * dvec.x + dvec.z * dvec.z;
     }
 
-    inverse = (f32)((1.0) / (f64)length);
+    inverse = 1.0 / length;
     dirA.x = dir->x * inverse;
     dirA.y = dir->y * inverse;
     dirA.z = dir->z * inverse;
-    {
-        /* The segment projection starts with a three-dimensional vector
-         * subtraction, then uses only its XZ components. */
-        Vec dvec;
-        dvec.x = p0->x - p1->x;
-        dvec.y = p0->y - p1->y;
-        dvec.z = p0->z - p1->z;
-        distance = dirA.x * dvec.x + dirA.z * dvec.z;
-    }
+    dvec.x = p0->x - p1->x;
+    dvec.y = p0->y - p1->y;
+    dvec.z = p0->z - p1->z;
+    distance = dvec.x * dirA.x + dvec.z * dirA.z;
     if (distance < 0.0f) {
         out->x = p1->x;
         out->y = p1->y;
@@ -839,11 +748,7 @@ static f32 PointLineDist2D(Vec* p0, Vec* p1, Vec* dir, Vec* out) {
         out->y = dirA.y * distance + p1->y;
         out->z = dirA.z * distance + p1->z;
     }
-
-    {
-        f32 dx = p0->x - out->x;
-        f32 dz = p0->z - out->z;
-        return dx * dx + dz * dz;
-    }
+    dvec.x = p0->x - out->x;
+    dvec.z = p0->z - out->z;
+    return dvec.x * dvec.x + dvec.z * dvec.z;
 }
-#pragma opt_propagation reset

@@ -97,6 +97,11 @@ typedef struct PlayerStart {
     f32 z;
 } PlayerStart;
 
+typedef struct ItemOverlayState {
+    s32 field_00;
+    u8  _pad04[0x44];
+} ItemOverlayState; /* 0x48 */
+
 typedef struct ItemRuntime {
     /* 0x0000 */ f32 wobjX[150];
     /* 0x0258 */ f32 wobjNodeY[150];
@@ -114,6 +119,12 @@ typedef struct ItemRuntime {
     MilestoneParam milestones[128];
     u8 _pad7214[0xC];
     /* 0x7220 */ void* wobjTarget[150];
+    /* 0x7478 */ struct mbnode* seeThroughNodes[4];
+    /* 0x7488 */ s32 field_7488[4];
+    /* 0x7498 */ s32 field_7498[4];
+    /* 0x74A8 */ s32 field_74A8[4];
+    /* 0x74B8 */ void* playerNodes[4];
+    /* 0x74C8 */ ItemOverlayState overlays[4];
 } ItemRuntime;
 
 typedef struct ItemStrings {
@@ -2809,7 +2820,7 @@ s32 fn_8005D730(Player* player, Item* item)
         result = 1;
         if (item->action == 2) {
             if (info->item.subtype == 47) {
-                s32 amount = *(s32*)&item->data.raw[4];
+                int amount = *(s32*)&item->data.raw[4];
 
                 if (amount >= 25) {
                     msgPost(17, player->index, (char*)player->col_pos);
@@ -2933,7 +2944,7 @@ s32 fn_8005D730(Player* player, Item* item)
     case 8:
         if ((player->flags & 1) == 0 &&
             sMusicFadeBase >= player->fxhittime) {
-            s32 rawSubtype = data->subtype;
+            int rawSubtype = data->subtype;
             s32 subtype = rawSubtype;
             s32 damageType = 2;
             s32 flags = info->item.properties | 0x80;
@@ -3015,20 +3026,16 @@ s32 fn_8005D730(Player* player, Item* item)
         break;
 
     case 5: {
-        s16 flags = *(s16*)&item->data.raw[4];
-
-        if ((flags & 0x100) != 0) {
+        if ((*(s16*)&item->data.raw[4] & 0x100) != 0) {
             u8* record = *(u8**)&item->data.raw[0];
 
             if (record != NULL && (u8*)player->floor_name2 != record) {
-                u8* worldRecords = (u8*)gWorldInfo.wobjs;
-                u8* wanted = (u8*)player->floor_name2;
                 s32 index = *(s16*)(record + 0x2E);
                 s32 found = 0;
 
                 while (index >= 0) {
-                    record = worldRecords + index * 0x3C;
-                    if (record == wanted) {
+                    record = (u8*)gWorldInfo.wobjs + index * 0x3C;
+                    if (record == (u8*)player->floor_name2) {
                         found = 1;
                         break;
                     }
@@ -3040,11 +3047,11 @@ s32 fn_8005D730(Player* player, Item* item)
                 }
             }
             if (item->playermask == 0 && lbl_8034476C > 1 &&
-                (flags & 0x400) != 0) {
+                (*(s16*)&item->data.raw[4] & 0x400) != 0) {
                 msgPost(126, player->index, (char*)player->col_pos);
             }
         } else if (item->playermask == 0 && lbl_8034476C > 1 &&
-                   (flags & 0x400) != 0) {
+                   (*(s16*)&item->data.raw[4] & 0x400) != 0) {
             msgPost(127, player->index, (char*)player->col_pos);
         }
 
@@ -5678,9 +5685,8 @@ void InitItemInfoData(void)
 {
     u8* runtime = (u8*)&sItemRuntime;
     iteminfo* infos = gWorldInfo.iteminfo;
-    s32 info_count = gWorldInfo.niteminfos;
     s32 i;
-    s32 offset;
+    s32 info_count = gWorldInfo.niteminfos;
 
     sDeathItemInfo = 0;
     sChestAtree = 0;
@@ -5688,13 +5694,11 @@ void InitItemInfoData(void)
     sKeyringAtree = 0;
 
     if (sGoodWizObj != 0 || sItemFile1Buf != 0 || sPowerupsBuf != 0) {
-        s32 j;
-
-        for (j = 0, offset = 0; j < info_count; j++, offset += 0x50) {
+        for (i = 0; i < info_count; i++) {
             iteminfo* info;
             s32 also_wads;
 
-            info = (iteminfo*)((u8*)infos + offset);
+            info = &infos[i];
             also_wads = (info->type == 3) ? 1 : 0;
 
             info->item.atreeheader = AtreeMatchAnyHeader(
@@ -5711,36 +5715,20 @@ void InitItemInfoData(void)
         }
     }
 
-    {
-        s32 overlay_offset;
-
-        i = 0;
-        overlay_offset = 0;
-        offset = 0;
-        do {
-            u8* player_runtime;
-            u8* overlay_runtime;
-            mbnode** node_slot;
-            void* node;
-
-            node = MBNewNode(sItemsRootNode, 0, 4);
-            player_runtime = runtime + offset;
-            *(void**)(player_runtime + 0x74B8) = node;
-            overlay_runtime = runtime;
-            overlay_runtime += overlay_offset;
-            *(s32*)(player_runtime + 0x74A8) = 0;
-            *(s32*)(overlay_runtime + 0x74C8) = 0;
-            *(node_slot = (mbnode**)(player_runtime + 0x7478)) =
-                MBOX_NewObject(sSeeThroughObjectName, 0, sItemsRootNode,
-                               0x04200000);
-            MBTreeSetFlags(*node_slot, 1, 0);
-            (*node_slot)->zmod = -800;
-            i++;
-            overlay_offset += 0x48;
-            *(s32*)(player_runtime + 0x7498) = 0;
-            offset += 4;
-            *(s32*)(player_runtime + 0x7488) = 0;
-        } while (i < 4);
+    for (i = 0; i < 4; i++) {
+        ((void**)(runtime + offsetof(ItemRuntime, playerNodes)))[i] = MBNewNode(sItemsRootNode, 0, 4);
+        ((s32*)(runtime + offsetof(ItemRuntime, field_74A8)))[i] = 0;
+        ((ItemOverlayState*)(runtime + offsetof(ItemRuntime, overlays)))[i].field_00 = 0;
+        ((mbnode**)(runtime + offsetof(ItemRuntime, seeThroughNodes)))[i] =
+            MBOX_NewObject(sSeeThroughObjectName, 0, sItemsRootNode,
+                           0x04200000);
+        MBTreeSetFlags(
+            ((mbnode**)(runtime + offsetof(ItemRuntime, seeThroughNodes)))[i],
+            1, 0);
+        ((mbnode**)(runtime + offsetof(ItemRuntime, seeThroughNodes)))[i]
+            ->zmod = -800;
+        ((s32*)(runtime + offsetof(ItemRuntime, field_7498)))[i] = 0;
+        ((s32*)(runtime + offsetof(ItemRuntime, field_7488)))[i] = 0;
     }
 }
 
@@ -6073,32 +6061,8 @@ static s32 FindInfoIndex(s32 type, s32 level, char* name)
     return -1;
 }
 
-Item* PlaceItem(s32 type, s32 level, char* name, void* matrix)
-{
-    u8 unused[8];
-    iteminfo* d;
-    s32 i;
-    Item* item;
-
-    i = FindInfoIndex(type, level, name);
-    if (i < 0) {
-        ErrorPrintf(sUnableToAddItemFmt, name);
-        return NULL;
-    }
-
-    d = &gWorldInfo.iteminfo[i];
-    item = NewItemPtr();
-    if (matrix != NULL) {
-        SetItem(item, 0, d, matrix);
-        AddItemSub(item);
-    } else {
-        SetItem(item, 0, d, gIdentityMatrix);
-    }
-    return item;
-}
-
-/* allocate an item and initialise it from a1; a2 supplies the transform. */
-Item* AddItem(void* a1, void* a2)
+/* Shared body of PlaceItem and AddItem; the name is a reconstruction. */
+static inline Item* AddItemInline(void* a1, void* a2)
 {
     Item* item = NewItemPtr();
 
@@ -6109,6 +6073,27 @@ Item* AddItem(void* a1, void* a2)
         SetItem(item, 0, a1, gIdentityMatrix);
     }
     return item;
+}
+
+Item* PlaceItem(s32 type, s32 level, char* name, void* matrix)
+{
+    s32 i;
+    Item* item;
+
+    i = FindInfoIndex(type, level, name);
+    if (i < 0) {
+        ErrorPrintf(sUnableToAddItemFmt, name);
+        return NULL;
+    }
+
+    item = AddItemInline(&gWorldInfo.iteminfo[i], matrix);
+    return item;
+}
+
+/* allocate an item and initialise it from a1; a2 supplies the transform. */
+Item* AddItem(void* a1, void* a2)
+{
+    return AddItemInline(a1, a2);
 }
 
 /* boss-specific fixup: re-hide a level prop for a couple of boss ids. */
@@ -6211,12 +6196,10 @@ double DistanceToClosestPlayer(f32* position)
         sphere[1] = position[1];
         sphere[2] = position[2];
         sphere[3] = sItemZero;
-        dy = gCameras[0].mat[3][1] - sphere[1];
         dx = gCameras[0].mat[3][0] - sphere[0];
+        dy = gCameras[0].mat[3][1] - sphere[1];
         dz = gCameras[0].mat[3][2] - sphere[2];
-        distance = dx * dx + dy * dy;
-        distance = dz * dz + distance;
-        if (distance > sItemZero) {
+        if ((distance = dx * dx + dy * dy + dz * dz) > sItemZero) {
             f64 estimate = __frsqrte(distance);
             estimate = sArrowFloorYOffset * estimate *
                        (sNewtonThree - estimate * estimate * distance);
@@ -6245,13 +6228,10 @@ double DistanceToClosestPlayer(f32* position)
                 f32 dy;
                 f32 dz;
 
-                dy = ((Player*)player)->pos[1] - position[1];
                 dx = ((Player*)player)->pos[0] - position[0];
+                dy = ((Player*)player)->pos[1] - position[1];
                 dz = ((Player*)player)->pos[2] - position[2];
-                distance = dx * dx + dy * dy;
-                distance = dz * dz + distance;
-
-                if (distance > sItemZero) {
+                if ((distance = dx * dx + dy * dy + dz * dz) > sItemZero) {
                     f64 estimate = __frsqrte(distance);
                     estimate = 0.5 * estimate *
                                (3.0 - estimate * estimate * distance);
@@ -7622,27 +7602,28 @@ next_start:
 
 void SetPlayerStartPos(s32 idx)
 {
-    u8*  base = (u8*)&sItemRuntime;
-    f32* posY;
+    ItemRuntime* runtime = &sItemRuntime;
+    f32* startY;
 
     if (idx > sLastPlayerStart) {
         idx = 0;
     }
-    posY = (f32*)((u32)base + 3092);
-    if ((double)*(f32*)((u8*)posY + idx * 12) <= -100000.0) {
+    startY = (f32*)((u32)runtime +
+                    offsetof(ItemRuntime, playerStartPositions[0].y));
+    if (*(f32*)((u8*)startY + idx * sizeof(PlayerStart)) <= -100000.0) {
         idx = 0;
     }
     if (WorldOpen(crystal_order[idx]) == 0) {
         idx = 0;
     }
-    gDefaultPlayerPosition[0] = *(f32*)(base + idx * 12 + 3088);
-    gDefaultPlayerPosition[1] = *(f32*)((u8*)posY + idx * 12);
-    gDefaultPlayerPosition[2] = *(f32*)(base + idx * 12 + 3096);
-    gPlayerStartYaw = *(f32*)(base + idx * 4 + 3032);
-    if (*(u32*)(base + idx * 4 + 5596) == 0) {
+    gDefaultPlayerPosition[0] = runtime->playerStartPositions[idx].x;
+    gDefaultPlayerPosition[1] = *(f32*)((u8*)startY + idx * sizeof(PlayerStart));
+    gDefaultPlayerPosition[2] = runtime->playerStartPositions[idx].z;
+    gPlayerStartYaw = runtime->playerStartYaw[idx];
+    if (runtime->startCameras[idx] == NULL) {
         idx = 0;
     }
-    CurTransmitter = *(TriggerCamera**)(base + idx * 4 + 5596);
+    CurTransmitter = runtime->startCameras[idx];
 }
 
 void GetMilestonePos(s32 idx, f32* out)
