@@ -400,12 +400,6 @@ extern const f64 lbl_803493A8;
 extern const f64 lbl_803493B0;
 extern const f32 lbl_803493B8;
 extern const f32 lbl_803493BC;
-extern const f32 lbl_803493D8;
-extern const f32 lbl_803493DC;
-extern const f32 lbl_803493E0;
-extern const f32 lbl_803493E4;
-extern const f32 lbl_803493E8;
-extern const f32 lbl_803493EC;
 
 /* --- forward decls for intra-TU calls --- */
 MovieChunkStream* fn_800DBC64(MovieChunkStream* p);
@@ -522,32 +516,16 @@ void fn_800D86C8(u32 param_1, u8* param_2, int param_3) {
  * `addi r3,<fp>,16 / bl __unexpected` island, and the C++ parse is what
  * supplies the frame pointer and the aliased `lmw` teardown. */
 #pragma cplusplus on
-/* The allocation-counter half of a release, in the same shape as this TU's
- * class-scope `MoviePlayer::operator delete`: null-checking, inline, and
- * emitting no symbol of its own.  It is what supplies the target's SECOND
- * `beq` at +0x24 -- two tests of the same cr0 back to back, with no reload
- * between them, is a guarded call to an inlined body that null-checks again,
- * exactly as `if (p) delete p;` expands. */
-static inline void MovieReleaseAlloc(void* p) {
-    if (p != NULL) {
-        gMovieAllocCount--;
-        if (gMovieAllocCount == 0) {
-            ResetAllocTot();
-        }
-    }
-}
-
-/* Same body, but carrying the empty exception specification, for the release
- * sites whose CALLER has no throw() of its own.  This models the inlined global
- * `operator delete` (which does carry throw()): each inlined copy contributes
- * one __unexpected island, which is what those callers' targets show.  It has to
- * be a separate helper rather than a throw() on MovieReleaseAlloc above, because
- * that one is inlined into fn_800D8784, whose own throw() already supplies its
- * single island -- adding a second spec there emits a spurious second island.
- * It also cannot simply be `::operator delete`: that operator's out-of-line body
- * is defined further down (its .text slot is fixed by the target's function
- * order), and MWCC only inlines an operator it has already seen, so at these
- * earlier call sites the call would degrade to `bl __dl__FPv`. */
+/* The allocation-counter half of a release: null-checking, inline, and
+ * emitting no symbol of its own.  Called behind a null check it gives the two
+ * tests of the same cr0 back to back that the target shows, exactly as
+ * `if (p) delete p;` expands.  The empty exception specification models the
+ * inlined global `operator delete` (which carries throw()): each inlined copy
+ * contributes one __unexpected island, and the callers have no throw() of their
+ * own.  It cannot simply be `::operator delete`: that operator's out-of-line
+ * body is defined further down (its .text slot is fixed by the target's
+ * function order), and MWCC only inlines an operator it has already seen, so at
+ * these earlier call sites the call would degrade to `bl __dl__FPv`. */
 static inline void MovieReleaseAllocEH(void* p) throw() {
     if (p != NULL) {
         gMovieAllocCount--;
@@ -557,14 +535,19 @@ static inline void MovieReleaseAllocEH(void* p) throw() {
     }
 }
 
-s32 fn_800D8784(MovieDecodeState* state) throw() {
-    void* chunk = (void*)state->chunk;
-
-    if (chunk != NULL) {
-        MovieReleaseAlloc(chunk);
+s32 fn_800D8784(MovieDecodeState* state) {
+    if (state->chunk != NULL) {
+        MovieReleaseAllocEH(state->chunk);
     }
     state->chunk = 0;
     return 0;
+}
+
+/* The matching allocation: tags the block with the running allocation count.
+ * The name is ours; an inline step here is what the exception-table slots of
+ * fn_800D96B0 and fn_800D9C5C point to (they are closer with it, not exact). */
+static inline void* MovieAlloc(u32 size) {
+    return AllocHiMem(size, (u32)gMovieAllocCount++);
 }
 #pragma cplusplus off
 
@@ -1217,7 +1200,7 @@ extern "C" u32 fn_800D96B0(MovieDecodeState* self, u32 unused, u8* header)
     if (self->chunk != NULL) {
         MovieReleaseAllocEH(self->chunk);
     }
-    self->chunk = (u8*)AllocHiMem((u32)size + 308, (u32)gMovieAllocCount++);
+    self->chunk = (u8*)MovieAlloc((u32)size + 308);
     self->frame = 0;
     return 0;
 }
@@ -1404,7 +1387,7 @@ extern "C" void fn_800D9C5C(MovieRingBuffer* p, int n) {
     MovieReleaseAllocEH(p->buffer);
     p->buffer = 0;
     p->size = n;
-    p->buffer = (u8*)AllocHiMem(p->size, (u32)gMovieAllocCount++);
+    p->buffer = (u8*)MovieAlloc(p->size);
     p->readPos = 0;
     p->writePos = 0;
 }
@@ -2762,21 +2745,25 @@ VQCodec* fn_800DBE04(u32* p) {
 #pragma scheduling on
 #endif
 
-/* DText glyph blit (uses gDTextBuf + movie sdata2 pool) */
-void fn_800DBE98(void* param_1, u8* param_2) {
-    u8 unused[16];
-    f32 fVar1;
-    f32 fVar2;
-    f32 fVar3;
-    f32 fVar4;
+/* gDTextBuf is the 0..255 clamp table that DTextInitColorRamp fills. */
+static inline u8 ClampColor(f32 value) {
+    int index = 0.5f + value;
 
-    fVar4 = lbl_803493D8;
-    fVar1 = (f32)(u32)param_2[0];
-    fVar3 = (f32)(u32)param_2[1] - fVar4;
-    fVar2 = (f32)(u32)param_2[2] - fVar4;
-    param_2[2] = gDTextBuf[(int)(lbl_803493DC + (lbl_803493E0 * fVar2 + fVar1))];
-    param_2[1] = gDTextBuf[(int)(lbl_803493DC + (fVar1 - lbl_803493E4 * fVar3 - lbl_803493E8 * fVar2))];
-    param_2[0] = gDTextBuf[(int)(lbl_803493DC + (lbl_803493EC * fVar3 + fVar1))];
+    return gDTextBuf[index];
+}
+
+/* Convert one YCbCr pixel to RGB in place (the JPEG factors). */
+void fn_800DBE98(void* param_1, u8* param_2) {
+    f32 y;
+    f32 cb;
+    f32 cr;
+
+    y = param_2[0];
+    cb = param_2[1] - 128.0f;
+    cr = param_2[2] - 128.0f;
+    param_2[2] = ClampColor(1.402f * cr + y);
+    param_2[1] = ClampColor(y - 0.34414f * cb - 0.71414f * cr);
+    param_2[0] = ClampColor(1.772f * cb + y);
 }
 
 /* Codec::~Codec (vtable __vt__5Codec, dtor slot 0x801296F8).  Same recipe as
