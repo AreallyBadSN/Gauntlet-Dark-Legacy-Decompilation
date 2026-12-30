@@ -1541,8 +1541,7 @@ s32 VagParseHeader(void* file, u32* header, DcsSampleData* sample) {
         sample->predScale = 0;
 
         if (strncmp(signature, "pGAV", 4) == 0) {
-            *(u32*)(sample->length = (u32)&sample->memSPU.size) =
-                DCS_SWAP32(header[3]);
+            sample->memSPU.size = sample->length = DCS_SWAP32(header[3]);
             sample->sampleRate = (DCS_SWAP32(header[4]) << 12) / 48000;
             header[1] = DCS_SWAP32(header[1]);
         } else if (strncmp(signature, "VAGp", 4) == 0) {
