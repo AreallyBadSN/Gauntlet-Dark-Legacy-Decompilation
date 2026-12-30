@@ -16,7 +16,10 @@ game/world/worldcol.c:
 	extab       start:0x800054E0 end:0x80005548
 	extabindex  start:0x800087A0 end:0x8000883C
 	.text       start:0x8000CF40 end:0x8000E8E8
-	.sdata2     start:0x80345768 end:0x80345770
+	.rodata     start:0x80110720 end:0x80110730
+	.bss        start:0x8023CA40 end:0x8023CBA0
+	.sbss       start:0x80344160 end:0x803441A8
+	.sdata2     start:0x80345720 end:0x803457B0
 
 game/anim/anim.c:
 	extab       start:0x80005548 end:0x80005580
@@ -79,8 +82,12 @@ game/boss/boss.c:
 	extab       start:0x800058C0 end:0x80005908
 	extabindex  start:0x80008D70 end:0x80008DDC
 	.text       start:0x8001A960 end:0x8001BC88
+	.rodata     start:0x80111748 end:0x801117B8
+	.data       start:0x801189E0 end:0x80118AF8
 	.bss        start:0x8023E608 end:0x8023E880
+	.sdata      start:0x80343B70 end:0x80343B80
 	.sbss       start:0x80344378 end:0x803443A8
+	.sdata2     start:0x80345AB8 end:0x80345B80
 
 game/boss/bosscam.c:
 	extab       start:0x80005908 end:0x80005970
