@@ -15,8 +15,7 @@
  * .text 0x800C1174-0x800C151C. Compiled -Cpp_exceptions on (cflags_demo).
  * Reconstructed in plain C (2026-08): the allocator-resistant schedules that
  * used to be pinned by hand-written instruction blocks are now expressed as
- * ordinary C statements. fn_800C1174 still has native code differences;
- * this TU remains NonMatching until those and its link obligations close.
+ * ordinary C statements.
  */
 
 #include "types.h"
@@ -114,27 +113,54 @@ typedef struct PBErrorDispEnv {
 
 PBErrorDispEnv lbl_802C4DB8; /* sceGsDispEnv dispenv, 0x28 bytes at 0x802C4DB8 */
 
-/* Big error reporter: rasterizes the message through a 256-wide 1-bit glyph
- * atlas into an 8 KiB stack bitmap, one 21-character line at a time. Each
- * glyph is 5 bytes wide x 7 rows in the atlas (35 bytes); every set cell
- * plots a two-word white pixel pair. The scratch block itself is addressed
- * through its symbol. */
+/* The two drawing helpers below have no standalone copy in the GC target; their
+ * names are descriptive, not recovered. The split is inferred from
+ * fn_800C1174's register allocation: glyph-local variables are numbered after
+ * the caller's, and the pixel index after those. */
+
+/* Plot one two-word white pixel pair. */
+static inline void PutPixelPair(u32* pixels, s32 plot)
+{
+    pixels[plot] = 0x00FFFFFF;
+    plot++;
+    pixels[plot] = 0x00FFFFFF;
+}
+
+/* Draw one glyph into the 256-wide bitmap. Glyphs are 5 bytes wide x 7 rows in
+ * the atlas (35 bytes); every set cell plots a pixel pair. */
+static inline void DrawErrorChar(u32* pixels, s32 x, s8 c)
+{
+    s32 row;
+    s32 col;
+    s8* glyph;
+
+    if (c != ' ') {
+        glyph = (s8*)ramfont + (c - 33) * 35;
+        for (row = 0; row < 7; row++) {
+            for (col = 0; col < 10; col += 2) {
+                if (*glyph != 0) {
+                    PutPixelPair(pixels, x + col + row * 256);
+                }
+                glyph++;
+            }
+        }
+    }
+}
+
+/* Big error reporter: rasterizes the message through the 1-bit glyph atlas
+ * into a 256-wide, 8 KiB stack bitmap, one 21-character line at a time. The
+ * scratch block itself is addressed through its symbol. */
 void fn_800C1174(register s8* text)
 {
     u8 image[80];
     u8 unused[8];             /* unrecovered local between image and pixels */
     u32 pixels[2048];
     PBErrorDispEnv* blk;
-    s8* glyph;
     u32 ec;
     s32 y;
     s32 clr;
     s32 idx;
-    s32 row;
-    s32 col;
-    s8 c8;
-    u8 c;
-    s32 plot;
+    s8 c;
 
     blk = &lbl_802C4DB8;
     sceGsResetPath();
@@ -159,36 +185,24 @@ void fn_800C1174(register s8* text)
         for (clr = 0; clr < 2048; clr++) {
             pixels[clr] = 0;
         }
-        while ((s8)(c = *text) != 0 && idx < 21) {
-            if ((s8)c >= 97 && (s8)c <= 122) {
+        while (*text != 0 && idx < 21) {
+            c = *text;
+            if (c >= 'a' && c <= 'z') {
                 c -= 32;
             }
-            if ((s8)c == 92) {
-                c = 37;
+            if (c == '\\') {
+                c = '%';
             }
-            if ((s8)c == 91) {
-                c = 40;
+            if (c == '[') {
+                c = '(';
             }
-            if ((s8)c == 93) {
-                c = 41;
+            if (c == ']') {
+                c = ')';
             }
-            if ((s8)c < 33 || (s8)c > 90) {
-                c = 46;
+            if (c < '!' || c > 'Z') {
+                c = '.';
             }
-            c8 = (s8)c;
-            if (c8 != ' ') {
-                glyph = (s8*)ramfont + (c8 - 33) * 35;
-                for (row = 0; row < 7; row++) {
-                    for (col = 0; col < 5; col++) {
-                        if (*glyph != 0) {
-                            plot = idx * 12 + col * 2 + row * 256;
-                            pixels[plot] = 0x00FFFFFF;
-                            pixels[++plot] = 0x00FFFFFF;
-                        }
-                        glyph++;
-                    }
-                }
-            }
+            DrawErrorChar(pixels, idx * 12, c);
             idx++;
             text++;
         }
