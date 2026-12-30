@@ -400,12 +400,6 @@ extern const f64 lbl_803493A8;
 extern const f64 lbl_803493B0;
 extern const f32 lbl_803493B8;
 extern const f32 lbl_803493BC;
-extern const f32 lbl_803493D8;
-extern const f32 lbl_803493DC;
-extern const f32 lbl_803493E0;
-extern const f32 lbl_803493E4;
-extern const f32 lbl_803493E8;
-extern const f32 lbl_803493EC;
 
 /* --- forward decls for intra-TU calls --- */
 MovieChunkStream* fn_800DBC64(MovieChunkStream* p);
@@ -2762,21 +2756,25 @@ VQCodec* fn_800DBE04(u32* p) {
 #pragma scheduling on
 #endif
 
-/* DText glyph blit (uses gDTextBuf + movie sdata2 pool) */
-void fn_800DBE98(void* param_1, u8* param_2) {
-    u8 unused[16];
-    f32 fVar1;
-    f32 fVar2;
-    f32 fVar3;
-    f32 fVar4;
+/* gDTextBuf is the 0..255 clamp table that DTextInitColorRamp fills. */
+static inline u8 ClampColor(f32 value) {
+    int index = 0.5f + value;
 
-    fVar4 = lbl_803493D8;
-    fVar1 = (f32)(u32)param_2[0];
-    fVar3 = (f32)(u32)param_2[1] - fVar4;
-    fVar2 = (f32)(u32)param_2[2] - fVar4;
-    param_2[2] = gDTextBuf[(int)(lbl_803493DC + (lbl_803493E0 * fVar2 + fVar1))];
-    param_2[1] = gDTextBuf[(int)(lbl_803493DC + (fVar1 - lbl_803493E4 * fVar3 - lbl_803493E8 * fVar2))];
-    param_2[0] = gDTextBuf[(int)(lbl_803493DC + (lbl_803493EC * fVar3 + fVar1))];
+    return gDTextBuf[index];
+}
+
+/* Convert one YCbCr pixel to RGB in place (the JPEG factors). */
+void fn_800DBE98(void* param_1, u8* param_2) {
+    f32 y;
+    f32 cb;
+    f32 cr;
+
+    y = param_2[0];
+    cb = param_2[1] - 128.0f;
+    cr = param_2[2] - 128.0f;
+    param_2[2] = ClampColor(1.402f * cr + y);
+    param_2[1] = ClampColor(y - 0.34414f * cb - 0.71414f * cr);
+    param_2[0] = ClampColor(1.772f * cb + y);
 }
 
 /* Codec::~Codec (vtable __vt__5Codec, dtor slot 0x801296F8).  Same recipe as
