@@ -374,6 +374,9 @@ int saveExists(void)
     return result;
 }
 
+/* The directory tables (lbl_80274578), addressed from the start of this block. */
+#define BSS_DIR_TABLES(base) ((DirTable(*)[1]) ((base) + 0x156F8))
+
 /*
  * get_vmu_directory - pull the staged directory into the VMU work buffer
  * then normalize the 8 directory entry names.
@@ -391,12 +394,7 @@ int get_vmu_directory(int a, int b)
             success = 0;
         }
         if (success) {
-            u8* dst = base + 0x10000;
-
-            dst += a * 132;
-            dst += b * 132;
-            dst += 22264;
-            memcpy(dst, (u8*) lbl_80343C74 + 41416, 128);
+            memcpy(BSS_DIR_TABLES(base)[a][b].entries, (u8*) lbl_80343C74 + 41416, 128);
         }
         cardExit();
         cardWaitResult();
@@ -410,25 +408,16 @@ int get_vmu_directory(int a, int b)
             lbl_80343C78 &= ~(1 << bit);
         }
     } else {
-        u8* dst = base + 0x10000;
-
-        dst += a * 132;
-        dst += b * 132;
-        dst += 22264;
-        memcpy(dst, (u8*) lbl_80343C74 + 41416, 128);
+        memcpy(BSS_DIR_TABLES(base)[a][b].entries, (u8*) lbl_80343C74 + 41416, 128);
     }
     if (success == 0) {
         return -1;
     }
     {
         s32 off;
-        u8* dir = base + 0x10000;
+        u8* dir = (u8*) &BSS_DIR_TABLES(base)[a][b];
         char* nm;
         int i;
-
-        dir += a * 132;
-        dir += b * 132;
-        dir += 22264;
 
         for (i = 0, off = 0; i < 8; i++, off += 16) {
             u8* e = dir + off;
@@ -660,35 +649,38 @@ void check_prefs_loaded(void)
     opts->data[2] = (OSGetSoundMode() == 0) ? 0 : 1;
 }
 
+/* The directory tables, one per (port,slot). */
+#define DIR_TABLES ((DirTable(*)[1]) lbl_80274578)
+
+/* init_files - empty the directory table of one (port,slot). The name is from
+ * the Xbox symbol list; the parameters are concluded from the code. */
+static inline void init_files(int port, int slot)
+{
+    int i;
+
+    for (i = 0; i < 8; i++) {
+        DIR_TABLES[port][slot].entries[i].size = -1;
+        DIR_TABLES[port][slot].entries[i].time = -1;
+        strcpy(DIR_TABLES[port][slot].entries[i].name, lbl_803472D8);
+    }
+    DIR_TABLES[port][slot].count = 0;
+}
+
 /* init_all_dir_info - reset the dir-info table and card state */
 void init_all_dir_info(void)
 {
-    s32 zero;
-    s32 fill;
-    s32 off;
-    u8* base;
-    int i;
-    u8 pad[48]; /* unused, matches original frame */
+    int port;
+    int slot;
+    u8 pad[44]; /* unused, matches original frame */
 
-    zero = 0;
-    i = zero;
-    off = zero;
-    base = lbl_80274578;
-    fill = -1;
-    do {
-        u8* e = base + off;
-
-        *(s32*) e = fill;
-        ((DirEntry*) e)->time = fill;
-        strcpy(((DirEntry*) e)->name, lbl_803472D8);
-        i++;
-        off += 16;
-    } while (i < 8);
-    ((DirTable*) base)->count = zero;
+    for (port = 0; port < 1; port++) {
+        for (slot = 0; slot < 1; slot++) {
+            init_files(port, slot);
+        }
+    }
     lbl_803449F0 = 0x10000 - 1400;
     cardInit();
-    lbl_80344A24 = 0;
-    lbl_80344A20 = 0;
+    *(u64*) &lbl_80344A20 = 0;   /* the 64-bit card serial number */
     lbl_80344A18 = -1;
     lbl_80344A14 = -1;
     lbl_80344A10[0] = -1;
