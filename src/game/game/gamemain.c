@@ -26,17 +26,14 @@
  * GAMEDEFS prefix is reconstructed in gamedefs.c with its option record;
  * the world-loader block after this range belongs to gauntworld.c.
  * Retail string-pool bases and exception records corroborate the boundaries.
- * The optional 1.2.5s profile source-links this TU after complete native
- * code/data/EH verification; the stock profile retains extracted fallback.
+ * The stock compiler reproduces and source-links the whole TU.
 
  */
 
 /* MWCC deferred inlining emits these definitions in reverse order. The
  * reversed public definitions and deferred BSS declarations recover retail
  * text order, the ten BSS objects, and the complete 0x130-byte numeric pool.
- * The string region is reconstructed below as typed objects and literals.
- * Stock output retains game_main's adjacent instruction-order difference;
- * the disclosed 1.2.5s profile closes it without object postprocessing. */
+ * The string region is reconstructed below as typed objects and literals. */
 
 extern level_data* gCurLevel;
 extern s32 lbl_80257640[];
@@ -1436,7 +1433,7 @@ void game_main(void)
         enemy_update();
         if (do_players() && !sndFxUpdate(1)) {
             s32 flag2;
-            lvl = (lbl_803448D0 << 8) | (lbl_803448CC & 0xFF);
+            lvl = (lbl_803448D0 << 8) | (u8)lbl_803448CC;
             if (!lbl_80344824) {
                 gGameMode = MG_OVER;
                 gGameBusy = 0;

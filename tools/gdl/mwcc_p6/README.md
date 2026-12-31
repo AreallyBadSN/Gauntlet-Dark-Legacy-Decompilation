@@ -89,8 +89,8 @@ Expected derived SHA-256 values for the current two-hook payload:
 - GC/1.2.5: `67d65dcb09f40823a55284e823c65e135a6c01ec8c61a7664d5c61d20ecad870`
 - GC/1.2.5n: `96c858461ed60bb348ba9f1551c98364e0d6b5914305b8ca4541a3dae536841a`
 
-The stock-derived executable is named `GC/1.2.5s` and is selected for
-`gamemain.c`. The 1.2.5n-derived executable is named `GC/1.2.5sn` and preserves
+The stock-derived executable is named `GC/1.2.5s`. No TU selects it any more:
+`gamemain.c` matches with the stock compiler (see the note below). The 1.2.5n-derived executable is named `GC/1.2.5sn` and preserves
 the earlier registry experiment. Install both beside the license DLL from
 their respective base compiler, then select the explicit profile:
 
@@ -118,8 +118,8 @@ ninja
 
 The `s` suffix denotes this control-flow scheduling/layout derivative; `sn`
 denotes the same payload layered on the Ninji epilogue derivative. The
-configuration verifies both executable hashes, compiles `gamemain.c` with the
-stock-derived profile, and retains the 1.2.5n-derived profile for `registry.c`.
+configuration verifies both executable hashes and selects the 1.2.5n-derived
+profile for `registry.c`.
 No object postprocessor is involved. Without the flag, the normal extracted-
 fallback build remains unchanged.
 
@@ -139,6 +139,11 @@ changes from the prior layout-only derivative. Among the 142 other stock
 does not select 1.2.5s for those TUs. With 1.2.5s selected only for
 `gamemain.c`, a fresh full link passes `build/GUNE5D/main.dol: OK`, including
 linked data, relocations and exception metadata.
+
+The schedule-retention hook is not needed for `gamemain.c`. `game_main` packs
+world and level as `(world << 8) | (u8)level`, as `shop.c` does. With that
+source the stock backend runs its load-deletion pass, which removes the dead
+`LI vreg,0` before scheduling, and all function bodies are exact.
 
 These remain experimental compiler profiles selected only for the reviewed TUs.
 Keep independent exact-object/DOL gates and keep mod builds free of all
