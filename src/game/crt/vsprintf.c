@@ -425,9 +425,9 @@ int vsprintf(char* str, const char* fmt0, va_list ap)
     for (;;) {
         for (fmark = (char*) fmt; (ch = *fmt) != '\0' && ch != '%'; fmt++)
             ;
-        if ((n = (char*) fmt - fmark) != 0) {
-            PRINT(fmark, n);
-            cnt += n;
+        if ((realsz = (char*) fmt - fmark) != 0) {
+            PRINT(fmark, realsz);
+            cnt += realsz;
         }
         if (ch == '\0') {
             break;
@@ -550,7 +550,7 @@ int vsprintf(char* str, const char* fmt0, va_list ap)
                 }
                 t = buf;
                 *t = '\0';
-                size = cvt(_double, prec, flags, &softsign, ch, t, buf + BUF);
+                size = cvt(_double, prec, flags, &softsign, ch, t, buf + sizeof(buf));
                 if (softsign) {
                     sign = '-';
                 }
