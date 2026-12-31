@@ -176,7 +176,6 @@ if not config.non_matching:
     config.asm_dir = None
 
 registry_compiler_version = "GC/1.2.5n"
-gamemain_compiler_version = "GC/1.2.5"
 if args.experimental_p6_compiler:
     compiler_root = args.compilers or args.build_dir / "compilers"
     experimental_compilers = {
@@ -206,7 +205,6 @@ if args.experimental_p6_compiler:
                 f"Expected: {expected_sha256}"
             )
     registry_compiler_version = "GC/1.2.5sn"
-    gamemain_compiler_version = "GC/1.2.5s"
 
 # Tool versions
 config.binutils_tag = "2.42-2"
@@ -555,12 +553,8 @@ config.libs = [
             Object(Matching, "game/mb/mb_objects.c", cflags=cflags_demo),
             # Deferred codegen + recovered definition order reproduce gamemain's
             # retail text order, BSS layout and complete 0x130-byte sdata2 pool.
-            Object(
-                Matching if args.experimental_p6_compiler else NonMatching,
-                "game/game/gamemain.c",
-                cflags=cflags_demo + ["-inline auto,deferred"],
-                mw_version=gamemain_compiler_version,
-            ),
+            Object(Matching, "game/game/gamemain.c",
+                   cflags=cflags_demo + ["-inline auto,deferred"]),
             Object(NonMatching, "game/game/controls.c", cflags=cflags_demo),
             # Deferred compilation preserves the target's independent BSS-array
             # layout and shared base, with the reconstructed definition order.
