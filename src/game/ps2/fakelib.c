@@ -116,30 +116,51 @@ u8 sceFileExists(const char* path)
 
 int sDvdReadSync(DVDFileInfo* fileInfo, void* buf, int len, int offset);
 
+/* sceFileSize, sceOpen and sceClose share one retry block: after a failed
+ * DVDOpen or DVDClose they read 32 bytes of the scratch file, which runs the
+ * disc-error display in sDvdReadSync, and try again. The three helper names are
+ * reconstructed, not recovered symbols. */
+static inline void DvdRetryRead(void)
+{
+    u8 buf[64];
+    int off = (int) (OSRoundUp32B(buf) - (u32) buf);
+
+    sDvdReadSync((DVDFileInfo*) gDvdScratchFileInfo, buf + off, 32, 0);
+}
+
+static inline void DvdOpenRetry(const char* path, DVDFileInfo* fileInfo)
+{
+    int r;
+
+    do {
+        r = DVDOpen((char*) path, fileInfo);
+        if (r == 0) {
+            DvdRetryRead();
+        }
+    } while (r == 0);
+}
+
+static inline void DvdCloseRetry(DVDFileInfo* fileInfo)
+{
+    int r;
+
+    do {
+        r = DVDClose(fileInfo);
+        if (r == 0) {
+            DvdRetryRead();
+        }
+    } while (r == 0);
+}
+
 /* File size probe - open with retry, take length, close. */
 int sceFileSize(const char* path)
 {
     DVDFileInfo fi;
-    u8 bufo[64];
-    u8 bufc[64];
-    int r;
     int size;
 
-    do {
-        r = DVDOpen((char*) path, &fi);
-        if (r == 0) {
-            int off = (int) (OSRoundUp32B(bufo) - (u32) bufo);
-            sDvdReadSync((DVDFileInfo*) gDvdScratchFileInfo, bufo + off, 32, 0);
-        }
-    } while (r == 0);
+    DvdOpenRetry(path, &fi);
     size = fi.length;
-    do {
-        r = DVDClose(&fi);
-        if (r == 0) {
-            int off = (int) (OSRoundUp32B(bufc) - (u32) bufc);
-            sDvdReadSync((DVDFileInfo*) gDvdScratchFileInfo, bufc + off, 32, 0);
-        }
-    } while (r == 0);
+    DvdCloseRetry(&fi);
     return size;
 }
 
@@ -233,9 +254,10 @@ int sDvdReadSync(DVDFileInfo* fileInfo, void* buf, int len, int offset)
 /* 0x800AED50: buffered read through the 32-aligned cache window */
 int sceRead(int fd, void* buf, int len)
 {
-    s32 span;
-    s32 rem;
-    s32 copied;
+    int span;
+    int rem;
+    int copied;
+    int n;
     SCEFILE* f;
     u32 a;
 
@@ -253,8 +275,9 @@ int sceRead(int fd, void* buf, int len)
     }
 
     if (span > 0) {
-        s32 space = f->winOff + f->chunk - a;
-        s32 n = (span < space) ? span : space;
+        int space = f->winOff + f->chunk - a;
+
+        n = (span < space) ? span : space;
 
         if (a != f->cursor) {
             f->cursor = a;
@@ -269,14 +292,13 @@ int sceRead(int fd, void* buf, int len)
         f->cursor += n;
     }
 
-    copied = f->winOff + f->chunk;
-    copied = copied - f->pos;
-    if (rem < copied) {
-        copied = len;
+    if (rem < (copied = f->winOff + f->chunk - f->pos)) {
+        copied = rem;
     }
-    memcpy(buf, f->buf + (f->bufOff + f->pos - f->winOff), copied);
-    f->pos += copied;
-    rem -= copied;
+    n = copied;
+    memcpy(buf, f->buf + (f->bufOff + f->pos - f->winOff), n);
+    f->pos += n;
+    rem -= n;
 
     while (span > f->chunk) {
         f->winOff = f->cursor;
@@ -309,62 +331,43 @@ int sceRead(int fd, void* buf, int len)
 
 int sceClose(int fd)
 {
-    u8 buf[76];
     SCEFILE* f = SCEHANDLE(fd);
-    int r;
+    u8 unused[12]; /* fills the target stack frame, purpose unknown */
 
-    do {
-        r = DVDClose(&f->fileInfo);
-        if (r == 0) {
-            /* off declared INSIDE the loop body: MWCC's LICM hoists only the
-               subf (aligned-base -> r29) and keeps the base+off add at the
-               callsite inside the loop, matching Midway. Declaring off in the
-               outer scope folds base+off -> aligned and hoists it whole. */
-            int off = (int) (OSRoundUp32B(buf) - (u32) buf);
-            sDvdReadSync((DVDFileInfo*) gDvdScratchFileInfo, buf + off, 32, 0);
-        }
-    } while (r == 0);
+    DvdCloseRetry(&f->fileInfo);
     f->open = 0;
     return 0;
 }
 
-/* 0x800AF02C: sceOpen(path, flags, ...) - open through the slot table,
- * handle is record-pointer >> 1 */
+/* 0x800AF02C: sceOpen(path, flags, ...) - open through the slot table (one
+ * slot), handle is record-pointer >> 1, so the record address must be even */
 int sceOpen(const char* path, int flags, ...)
 {
     SCEFILE* f;
     u8* base;
-    int off;
-    DVDFileInfo* fi;
+    u32 addr;
     int i;
-    int r;
-    u8 rbuf[64];
 
     base = sFileSlots;
     if (!(flags & 1)) {
         return -1;
     }
-    i = 0;
-    if (*(base + 1440) != 0) {
-        i = 1;
+    for (i = 0; i < 1; i++) {
+        if (((SCEFILE*) (base + 1440))[i].open == 0) {
+            break;
+        }
     }
     if (i == 1) {
         return -1;
     }
     f = &((SCEFILE*) (base + 1440))[i];
-    if (*(u32*) &f & 1) {
+    addr = *(u32*) &f;
+    if (addr & 1) {
         return -1;
     }
-    f->buf = ((SCEBUFFER_SLOT*) (base + 1528))[i].data;
+    ((SCEFILE*) addr)->buf = ((SCEBUFFER_SLOT*) (base + 1528))[i].data;
 
-    fi = &f->fileInfo;
-    do {
-        r = DVDOpen((char*) path, fi);
-        if (r == 0) {
-            off = (int) (OSRoundUp32B(rbuf) - (u32) rbuf);
-            sDvdReadSync((DVDFileInfo*) gDvdScratchFileInfo, rbuf + off, 32, 0);
-        }
-    } while (r == 0);
+    DvdOpenRetry(path, &f->fileInfo);
 
     f->pad0[0] = 1;
     f->open = 1;
