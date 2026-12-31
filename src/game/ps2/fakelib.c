@@ -233,9 +233,10 @@ int sDvdReadSync(DVDFileInfo* fileInfo, void* buf, int len, int offset)
 /* 0x800AED50: buffered read through the 32-aligned cache window */
 int sceRead(int fd, void* buf, int len)
 {
-    s32 span;
-    s32 rem;
-    s32 copied;
+    int span;
+    int rem;
+    int copied;
+    int n;
     SCEFILE* f;
     u32 a;
 
@@ -253,8 +254,9 @@ int sceRead(int fd, void* buf, int len)
     }
 
     if (span > 0) {
-        s32 space = f->winOff + f->chunk - a;
-        s32 n = (span < space) ? span : space;
+        int space = f->winOff + f->chunk - a;
+
+        n = (span < space) ? span : space;
 
         if (a != f->cursor) {
             f->cursor = a;
@@ -269,14 +271,13 @@ int sceRead(int fd, void* buf, int len)
         f->cursor += n;
     }
 
-    copied = f->winOff + f->chunk;
-    copied = copied - f->pos;
-    if (rem < copied) {
-        copied = len;
+    if (rem < (copied = f->winOff + f->chunk - f->pos)) {
+        copied = rem;
     }
-    memcpy(buf, f->buf + (f->bufOff + f->pos - f->winOff), copied);
-    f->pos += copied;
-    rem -= copied;
+    n = copied;
+    memcpy(buf, f->buf + (f->bufOff + f->pos - f->winOff), n);
+    f->pos += n;
+    rem -= n;
 
     while (span > f->chunk) {
         f->winOff = f->cursor;
