@@ -356,7 +356,10 @@ extern EffectInfoEntry EffectInfo[];
 char         lbl_80257680[0x40];   /* per-level enemy type table; also the
                                     * path scratch buffer further down */
 typedef struct WorldMemTable {
-    u8  _0[140];
+    char path[0x4C];
+    WorldObj* flashObj[4]; /* 0x4C objects that world_update shows and hides */
+    f32 flashTime[4]; /* 0x5C time of the next change */
+    char flashName[0x20]; /* 0x6C */
     s32 sizes[8];     /* 0x8C */
     u8  _1[160];
     s32 typeids[8];   /* 0x14C */
@@ -1071,18 +1074,15 @@ s32 InLevel(const char* tag)
 }
 
 /* 0x8005674C - per-frame world state update (fades, boss timers, wobjs). */
-#pragma dont_inline on
 void world_update(void)
 {
     char* strs = lbl_80112788;
-    u8* tbl = (u8*)lbl_80257680;
+    WorldMemTable* tbl = (WorldMemTable*)lbl_80257680;
     s32 cond;
     s32 i;
-    s32 off;
     s32 kill;
     f32 d;
-    f32 pos[3];
-    f32 a;
+    f32 scale;
 
     cond = 1;
     if (lbl_803447B8 != 0 && gCurLevel->earlyenemies == 0) {
@@ -1104,28 +1104,26 @@ void world_update(void)
     if (gGameMode == MG_PLAY || gGameMode == MG_ROUND_START) {
         if (lbl_803447B8 != 0) {
             d = sMusicFadeBase - lbl_80344860;
-            if (d < lbl_80346C10) {
-                a = (f32)(lbl_80346C18 *
-                          (lbl_80346C20 - (f32)(lbl_80346C28 * d)));
-                MBCompVertScaleAddUV(lbl_8034486C, 0, a, a, lbl_80346C30,
-                                     lbl_80346BF0, lbl_80346BF0);
+            if (d < 0.1) {
+                scale = 255.0 * (1.0 - (f32)(0.5 * d));
+                MBCompVertScaleAddUV(lbl_8034486C, 0, scale, scale, 32.0f,
+                                     0.0f, 0.0f);
             } else {
                 if (!lbl_80344868) {
-                    u8* lv = (u8*)gCurLevel;
-                    u8* hdr = lv + 0x70;
+                    level_data* lev = gCurLevel;
+                    FogData* fog = (FogData*)lev->fog;
                     s32 col = 0;
 
-                    if (*(f32*)(lv + 0x80) > lbl_80346BF0) {
-                        col = (hdr[1] << 16) | (hdr[2] << 8) | hdr[3];
+                    if (fog->max > 0.0f) {
+                        col = (fog->color[0] << 16) | (fog->color[1] << 8) | fog->color[2];
                     }
-                    MBCompVertScaleAddUV(
-                        col, hdr[0], *(f32*)(hdr + offsetof(FogData, min)), *(f32*)(hdr + offsetof(FogData, max)),
-                        (f32)(lbl_80346C10 * *(f32*)(hdr + offsetof(FogData, nearw))),
-                        (f32)(lbl_80346C10 * *(f32*)(hdr + offsetof(FogData, farw))),
-                        (f32)(lbl_80346C38 * *(f32*)(hdr + offsetof(FogData, density))));
+                    MBCompVertScaleAddUV(col, fog->type, fog->min, fog->max, 0.1 * fog->nearw,
+                                         0.1 * fog->farw, 0.01 * fog->density);
                     lbl_80344868 = 1;
                 }
                 if (lbl_803447B8 == 1) {
+                    f32 pos[3];
+
                     lbl_803447B8 = 2;
                     if (CamGetPlayerAvgPos(pos, 2)) {
                         StartEnterFX(pos);
@@ -1135,41 +1133,26 @@ void world_update(void)
                         fn_8009D288(gDefaultPlayerPosition);
                     }
                 }
-                if (d >= lbl_80346C40 && gScriptedCameraState > 1) {
+                if (d >= 3.0 && gScriptedCameraState > 1) {
                     gScriptedCameraState = 1;
                 }
             }
         } else {
             if (!lbl_80344868) {
-                u8* lv = (u8*)gCurLevel;
-                u8* hdr = lv + 0x70;
+                level_data* lev = gCurLevel;
+                FogData* fog = (FogData*)lev->fog;
                 s32 col = 0;
 
-                if (*(f32*)(lv + 0x80) > lbl_80346BF0) {
-                    col = (hdr[1] << 16) | (hdr[2] << 8) | hdr[3];
+                if (fog->max > 0.0f) {
+                    col = (fog->color[0] << 16) | (fog->color[1] << 8) | fog->color[2];
                 }
-                MBCompVertScaleAddUV(
-                    col, hdr[0], *(f32*)(hdr + offsetof(FogData, min)), *(f32*)(hdr + offsetof(FogData, max)),
-                    (f32)(lbl_80346C10 * *(f32*)(hdr + offsetof(FogData, nearw))),
-                    (f32)(lbl_80346C10 * *(f32*)(hdr + offsetof(FogData, farw))),
-                    (f32)(lbl_80346C38 * *(f32*)(hdr + offsetof(FogData, density))));
+                MBCompVertScaleAddUV(col, fog->type, fog->min, fog->max, 0.1 * fog->nearw,
+                                     0.1 * fog->farw, 0.01 * fog->density);
                 lbl_80344868 = 1;
             }
         }
     }
-    {
-        u8* lv = (u8*)gCurLevel;
-
-        if ((s8)lv[8] == (s8)"C5"[0] &&
-            ((s8)lv[9] == 0 || (s8)lv[9] == (s8)"C5"[1]) &&
-            ((s8)lv[10] == 0 || (s8)lv[10] == (s8)"C5"[2]) &&
-            ((s8)lv[11] == 0 || (s8)lv[11] == (s8)"C5"[3])) {
-            cond = 1;
-        } else {
-            cond = 0;
-        }
-    }
-    if (cond && gGameMode == MG_PLAY && gBossObj != NULL &&
+    if (InLevel("C5") && gGameMode == MG_PLAY && gBossObj != NULL &&
         gBossObj->state != 0) {
         {
             WorldObj* w = FindWORLDOBJ(strs + 0xd0);
@@ -1190,42 +1173,26 @@ void world_update(void)
             }
         }
     }
-    {
-        f64 k2 = lbl_80346C60;
-        f64 k1 = lbl_80346C58;
+    for (i = 0; i < lbl_8034484C; i++) {
+        WorldObj* wo = tbl->flashObj[i];
 
-        for (i = 0, off = 0; i < lbl_8034484C; i++, off += 4) {
-            u8* row = tbl + off;
-            WorldObj* wo = *(WorldObj**)(row + 0x4c);
-            u8* node;
-            f32* timer;
-
-            if (wo == 0) {
-                continue;
-            }
-            node = (u8*)wo->nodeptr;
-            if (node == 0) {
-                continue;
-            }
-            if (*(s32*)(node + 0x60) & 2) {
-                timer = (f32*)(row + 0x5c);
-                if (sMusicFadeBase >= *timer) {
-                    fn_80067AE0(lbl_80346C4C, lbl_80346C50);
+        if (wo != 0 && wo->nodeptr != 0) {
+            if (wo->nodeptr->flags & 2) {
+                if (sMusicFadeBase >= tbl->flashTime[i]) {
+                    fn_80067AE0(0.1f, 0.5f);
                     MBTreeClearFlags(wo->nodeptr, 2, 0);
-                    *timer = (f32)(k1 + sMusicFadeBase);
+                    tbl->flashTime[i] = sMusicFadeBase + 0.2;
                 }
             } else {
-                timer = (f32*)(row + 0x5c);
-                if (sMusicFadeBase >= *timer) {
-                    MBTreeSetFlags(node, 2, 0);
-                    *timer = (f32)(k2 + sMusicFadeBase +
-                                   Random(lbl_80346C68));
+                if (sMusicFadeBase >= tbl->flashTime[i]) {
+                    MBTreeSetFlags(wo->nodeptr, 2, 0);
+                    tbl->flashTime[i] = sMusicFadeBase + 5.0 + Random(10.0f);
                 }
             }
         }
     }
     if (gGameMode == MG_PLAY && lbl_803447B4 != 0) {
-        if (lbl_80344864 == lbl_80346C70) {
+        if (lbl_80344864 == 0.0) {
             lbl_80344864 = sMusicFadeBase;
             if (gBossType != 0x2c) {
                 TransitionBlitShow(0);
@@ -1233,22 +1200,22 @@ void world_update(void)
             if (lbl_803447B0 != NULL) {
                 MBBlitSetAlpha(lbl_803447B0, 255);
             }
-            MBCompVertScaleAddUV(0, 0, lbl_80346BF0, lbl_80346BF0,
-                                 lbl_80346BF0, lbl_80346BF0, lbl_80346BF0);
+            MBCompVertScaleAddUV(0, 0, 0.0f, 0.0f,
+                                 0.0f, 0.0f, 0.0f);
         } else {
             d = sMusicFadeBase - lbl_80344864;
-            if (d < lbl_80346C78) {
+            if (d < 2.0) {
                 if (lbl_803447B0 != NULL) {
                     MBBlitSetAlpha(lbl_803447B0,
-                                   (s32)(lbl_80346C18 *
-                                         (lbl_80346C20 - lbl_80346C28 * d)));
+                                   (s32)(255.0 *
+                                         (1.0 - 0.5 * d)));
                 }
-                sLevelAmbientScale = (f32)(lbl_80346C20 - d);
+                sLevelAmbientScale = 1.0 - d;
             } else {
                 if (lbl_803447B0 != NULL) {
                     MBBlitSetAlpha(lbl_803447B0, 0);
                 }
-                sLevelAmbientScale = lbl_80346C80;
+                sLevelAmbientScale = -1.0f;
                 if (!sndFxQueUpdate()) {
                     lbl_803447B4 = 2;
                 }
@@ -1261,27 +1228,27 @@ void world_update(void)
     }
     switch (lbl_8034489C) {
     case 2:
-        if (lbl_80344898 == lbl_80346C70) {
+        if (lbl_80344898 == 0.0) {
             switch (gBossType) {
             case 0x29:
             case 0x2a:
-                lbl_80344898 = (f32)(lbl_80346C20 + sMusicFadeBase);
+                lbl_80344898 = 1.0 + sMusicFadeBase;
                 break;
             case 0x23:
-                lbl_80344898 = (f32)(lbl_80346C20 + sMusicFadeBase);
+                lbl_80344898 = 1.0 + sMusicFadeBase;
                 break;
             default:
-                lbl_80344898 = (f32)(lbl_80346C40 + sMusicFadeBase);
+                lbl_80344898 = 3.0 + sMusicFadeBase;
                 break;
             }
         } else if (sMusicFadeBase >= lbl_80344898) {
             lbl_8034489C = 3;
-            lbl_80344898 = lbl_80346BF0;
+            lbl_80344898 = 0.0f;
         }
-        fn_80067AE0(lbl_80346C4C, lbl_80346C84);
+        fn_80067AE0(0.1f, -0.8f);
         break;
     case 3:
-        fn_80067AE0(lbl_80346C4C, lbl_80346C84);
+        fn_80067AE0(0.1f, -0.8f);
         break;
     case 4:
         lbl_8034489C = 5;
@@ -1293,24 +1260,24 @@ void world_update(void)
         switch (gBossType) {
         case 0x27:
         case 0x28:
-            if ((f32)(lbl_80346C88 - d) <= lbl_80346C70) {
+            if ((f32)(29.0 - d) <= 0.0) {
                 kill = 1;
-                gBossObj->unkAC8 = lbl_80346BF0;
+                gBossObj->unkAC8 = 0.0f;
             }
             break;
         case 0x2a:
-            if ((f32)(lbl_80346C88 - d) <= lbl_80346C70) {
+            if ((f32)(29.0 - d) <= 0.0) {
                 kill = 1;
-                gBossObj->unkAC8 = lbl_80346BF0;
+                gBossObj->unkAC8 = 0.0f;
             }
             break;
         case 0x24:
-            if ((f32)(lbl_80346C88 - d) <= lbl_80346C70) {
+            if ((f32)(29.0 - d) <= 0.0) {
                 kill = 1;
             }
             break;
         case 0x26:
-            if ((f32)(lbl_80346C88 - d) <= lbl_80346C70) {
+            if ((f32)(29.0 - d) <= 0.0) {
                 void* found = MBOX_FindObject(strs + 0x128);
                 mbnode* o = (mbnode*)gBossObj->hitnode1;
 
@@ -1331,15 +1298,15 @@ void world_update(void)
             lbl_8034489C = 6;
         }
         if (lbl_80344890 >= 0) {
-            u8* e = (u8*)&Effects[lbl_80344890];
-            f32 dt = *(f32*)(e + 0x68) - gClockTime;
+            Effect* e = &Effects[lbl_80344890];
+            f32 dt = e->endtime - gClockTime;
 
-            if (dt < lbl_80346C40) {
-                if (!(*(s32*)(e + 0x64) & 0x4020)) {
-                    mbnode* o = *(mbnode**)(e + 0x14);
+            if (dt < 3.0) {
+                if (!(e->flags & 0x4020)) {
+                    mbnode* o = (mbnode*)e->node;
 
                     if (o != 0) {
-                        s32 al = (s32)(lbl_80346C90 * dt);
+                        s32 al = (s32)(255.0f * dt);
 
                         while (al > 255) {
                             al -= 255;

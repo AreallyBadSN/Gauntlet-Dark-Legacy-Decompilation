@@ -105,7 +105,7 @@ int FixMLineText(const char* text, char* work, void* lineOut);
 int DrawNormalText(const char* text, int color, f32 scale);
 int FontHeight(int color, f32 scale);
 int TextMLines(const char* text);
-void mbBlitProject(void* blit, int w);
+void mbBlitProject(void* blit, int w, int h);
 void mbBlitCalcWidth(void* blit, int x, int y, f32 z);
 void DrawTextSub(int x, int y, int color, f32 s1, int style, f32 s2, const char* text);
 void vibrators_off(void);
@@ -2051,25 +2051,26 @@ typedef struct WinGlobalsView {
  */
 void drawMemCardMessage(const char* msg, char** options, s32 count1, s32 count2)
 {
-    void* win;
-    void* savedBusy;
-    void* extra = 0;
+    s32 i;
     void* blit = 0;
+    s32 widest;
     void* quad;
-    char lines[64];
+    void* win;
+    s32 savedBusy;
+    void* extra = 0;
+    s32 boxW;
+    s32 y;
+    s32 lineH;
+    s32 boxH;
+    s32 w;
+    s32 nLines;
+    s32 x;
+    char* lines[16];
     u8 pad[48]; /* dead stack below lines, matches original frame */
-    int nLines;
-    int i;
-    int widest;
-    int lineH;
-    int boxW;
-    int boxH;
-    int x;
-    int y;
 
     win = gWinGlobals;
     gDiskErrorShown = 1;
-    savedBusy = (void*) gGameBusy;
+    savedBusy = gGameBusy;
     lbl_80344A5D = 1;
     sysResetService();
     vibrators_off();
@@ -2101,8 +2102,7 @@ void drawMemCardMessage(const char* msg, char** options, s32 count1, s32 count2)
     nLines = FixMLineText(msg, gTextWorkBuf, lines);
     widest = 0;
     for (i = 0; i < nLines; i++) {
-        int w = DrawNormalText(((char**) lines)[i], lbl_80344A54, lbl_80344A58);
-
+        w = DrawNormalText(lines[i], lbl_80344A54, lbl_80344A58);
         if (w > widest) {
             widest = w;
         }
@@ -2119,10 +2119,10 @@ void drawMemCardMessage(const char* msg, char** options, s32 count1, s32 count2)
     y = 160 - (boxH / 2);
 
     if (blit != 0) {
-        mbBlitProject(blit, boxW);
+        mbBlitProject(blit, boxW, boxH);
         mbBlitCalcWidth(blit, x, y, lbl_80347378);
     } else {
-        mbBlitProject(quad, boxW);
+        mbBlitProject(quad, boxW, boxH);
         mbBlitCalcWidth(quad, x, y, lbl_80347378);
         MBBlitSetColor(quad, -1);
     }
@@ -2131,7 +2131,7 @@ void drawMemCardMessage(const char* msg, char** options, s32 count1, s32 count2)
     strcpy(gTextFormatBuf, msg);
     for (i = 0; i < nLines; i++) {
         DrawTextSub(-256, y, lbl_80344A54, lbl_80344A58, 0x160C03,
-                    lbl_80347378, ((char**) lines)[i]);
+                    lbl_80347378, lines[i]);
         y += lineH;
     }
     y += 3;
@@ -2151,6 +2151,6 @@ void drawMemCardMessage(const char* msg, char** options, s32 count1, s32 count2)
         MBRemoveBlit(blit);
     }
     MBUnlockMessages(gModalRenderDepth - 1);
-    gGameBusy = (s32) savedBusy;
+    gGameBusy = savedBusy;
     gModalRenderDepth--;
 }
