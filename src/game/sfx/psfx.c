@@ -801,8 +801,8 @@ s32 DoPlyrSfxSub(u8* player, s32 recordIndex, f32* offset,
                  s32 absolute, s32 effectIndex)
 {
     plyr_sfx* record;
-    u32 flags;
     s32 result = -1;
+    u32 flags;
     f32 finalPosition[3];
     f32 localPosition[3];
     s32 playerIndex = ((Player*)player)->index;
@@ -857,7 +857,9 @@ s32 DoPlyrSfxSub(u8* player, s32 recordIndex, f32* offset,
     }
 
     if (record->sndidx >= 0 && (flags & 0x0F000000) == 0) {
-        AudioPlay3DSel(record->sndidx, 0xE0, ((Player*)player)->pos, 1);
+        f32* pos = ((Player*)player)->pos;
+
+        AudioPlay3DSel(record->sndidx, 0xE0, pos, 1);
     }
     if ((flags & 2) != 0) {
         ShakeCamera(0, 0, 90, lbl_80347E24, 100);

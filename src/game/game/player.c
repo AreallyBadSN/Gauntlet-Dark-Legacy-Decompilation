@@ -1887,12 +1887,14 @@ static f32 player_scale_att(f32* att, f32* range)
     return 0.001 * *att * (range[1] - range[0]) + range[0];
 }
 
-/* Stamp a level on p: its exp, the class norms and full health.  Not
+/* Stamp a level on player pnum: its exp, the class norms and full health.  Not
  * called out of line in the shipped build (load_player inlines it). */
-static void SetPlayerLevel(Player* p, f32 flevel) {
+static void SetPlayerLevel(s32 pnum, f32 flevel) {
+    Player* p = P(pnum);
     s32 level = (s32)flevel;
     s32 exp;
     s32 product;
+    f32 health;
 
     if ((s32)flevel <= 60) {
         exp = (level - 1) * (level * 30 + 1000);
@@ -1905,7 +1907,8 @@ static void SetPlayerLevel(Player* p, f32 flevel) {
     p->level = level;
     set_player_default_atts(p);
     PlayerUpdateAtts(p, p->character, NULL);
-    p->health = 100.0 * (level - 1) + 500.0;
+    health = 100.0 * (level - 1) + 500.0;
+    p->health = health;
 }
 
 /* Give exp; mode -2 scales by level bracket, mode 1 charges the power
@@ -3963,21 +3966,18 @@ s32 activate_player(s32 i) {
  * Xbox analogue: load_player.
  */
 void load_player(s32 i) {
-    Player* cp = P(i);
     Player* p = P(i);
     s32 j;
     s32 zero;
-    struct {
-        f32 pad[2];
-        f32 matrix[16];
-    } scratch;
+    f32 height;
+    f32 matrix[16];
 
     if (gDemoMode != 0 && sMusicTrackHi != 0xD) {
         /* cheat build: force the level stamped on the current level */
-        if ((f32)cp->level != gCurLevel->plevel) {
+        if ((f32)p->level != gCurLevel->plevel) {
             opt_force_player |= 2;
         }
-        SetPlayerLevel(cp, gCurLevel->plevel);
+        SetPlayerLevel(i, gCurLevel->plevel);
     }
     zero = 0;
     p->node = NULL;
@@ -4025,7 +4025,8 @@ void load_player(s32 i) {
     p->skinfx_timer = 0.0f;
     p->skinfx_on = 0;
     p->col_radius = lbl_80282930[i]->width;
-    p->col_height = lbl_80282930[i]->height * 0.5;
+    height = lbl_80282930[i]->height * 0.5;
+    p->col_height = height;
     p->timer_1F0 = 0;
     p->timer_1FA = 0;
     p->timer_1FC = 0;
@@ -4093,8 +4094,8 @@ void load_player(s32 i) {
     }
     if (lbl_80344DA4 != 0) {
         get_player_pos(i, 1);
-        CreateYPRMatrix(scratch.matrix, p->angles);
-        CopyMat3((f32*)((u8*)&scratch + sizeof(scratch.pad)), p->mat);
+        CreateYPRMatrix(matrix, p->angles);
+        CopyMat3(matrix, p->mat);
         p->move_yaw = p->angles[1];
         p->floor_base = p->pos[1];
         p->prev_pos[0] = p->pos[0];
