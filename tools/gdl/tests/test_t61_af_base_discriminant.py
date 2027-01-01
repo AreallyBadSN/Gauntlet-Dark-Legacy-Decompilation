@@ -80,10 +80,10 @@ class ControlsDisagreement(unittest.TestCase):
 @unittest.skipUnless(BUILT, "needs the split target objects and a built tree")
 class WithdrawnAndKept(unittest.TestCase):
     def test_a_single_candidate_that_is_measurably_wrong_is_withdrawn(self):
-        # game/boss/bosscam .sdata2: one candidate, 50% equal. A tool that
-        # pastes it hands the next lane a wrong claim. (This was dcs .rodata
-        # at 95.6% until its strings became literals; it is byte-equal now.)
-        row = af.census("game/boss/bosscam")["sections"][".sdata2"]
+        # game/pb/pb_diag .sdata2: one candidate, 91% equal. A tool that
+        # pastes it hands the next lane a wrong claim. (This was dcs .rodata,
+        # then bosscam .sdata2. Both are byte-equal now.)
+        row = af.census("game/pb/pb_diag")["sections"][".sdata2"]
         self.assertEqual(len(row["candidate_bases"]), 1)
         self.assertNotIn("splits_line", row)
         percent = next(iter(row["dol_agreement"].values()))["percent"]

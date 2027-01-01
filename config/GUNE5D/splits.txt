@@ -93,6 +93,11 @@ game/boss/bosscam.c:
 	extab       start:0x80005908 end:0x80005970
 	extabindex  start:0x80008DDC end:0x80008E78
 	.text       start:0x8001BC88 end:0x8001EAE0
+	.rodata     start:0x801117B8 end:0x801118D0
+	.bss        start:0x8023E880 end:0x8023EAE0
+	.sdata      start:0x80343B80 end:0x80343BB0
+	.sbss       start:0x803443A8 end:0x803443D8
+	.sdata2     start:0x80345B80 end:0x80345C70
 
 game/ui/btext.c:
 	extab       start:0x80005970 end:0x80005A68

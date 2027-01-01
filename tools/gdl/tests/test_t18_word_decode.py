@@ -185,28 +185,39 @@ class Rows(unittest.TestCase):
 
 
 class LiveReproduction(unittest.TestCase):
-    """The record's own numbers, against the built objects."""
+    """A whole function against the built objects.
 
-    def test_limitcamval2_decodes_23_5_1(self):
+    The record's own function, bosscam LimitCamVal2 (29 words: 23
+    REGFIELD-ONLY, 5 OPCODE, 1 BRANCH), is byte-exact now, which expires the
+    denial. dcsBankLoad takes its place because five classes occur in it. Pick
+    another function, with measured numbers, when that one matches too.
+    """
+
+    def test_a_recovered_function_has_no_rows(self):
         try:
             _kind, ours, tgt = w.word_streams("game/boss/bosscam",
                                               "LimitCamVal2")
         except SystemExit:
             self.skipTest("game/boss/bosscam objects not built")
+        self.assertEqual(len(ours), 88 * 4)
+        self.assertEqual(ours, tgt)
+
+    def test_dcsbankload_decodes_into_five_classes(self):
+        try:
+            _kind, ours, tgt = w.word_streams("game/audio/dcs", "dcsBankLoad")
+        except SystemExit:
+            self.skipTest("game/audio/dcs objects not built")
         rows = [(o, w.wf._u32(ours, o), w.wf._u32(tgt, o))
                 for o in range(0, len(ours), 4)
                 if w.wf._u32(ours, o) != w.wf._u32(tgt, o)]
-        self.assertEqual(len(rows), 29)
-        self.assertEqual(w.mnemonic_divergence(ours, tgt), 5)
+        self.assertEqual(len(rows), 11)
+        self.assertEqual(w.mnemonic_divergence(ours, tgt), 2)
         counts = w.decode_counts(
-            rows, w.reloc_types_by_index("game/boss/bosscam", "LimitCamVal2",
+            rows, w.reloc_types_by_index("game/audio/dcs", "dcsBankLoad",
                                          len(tgt) // 4))
-        self.assertEqual(counts["REGFIELD-ONLY"], 23)
-        self.assertEqual(counts["OPCODE"], 5)
-        self.assertEqual(counts["BRANCH"], 1)
-        self.assertEqual(counts["IMMEDIATE"], 0)
-        deciding = [row for row in w.decode_rows(rows) if row[0] == 0x13C]
-        self.assertEqual(deciding[0][1:], (BLE_OURS, BLE_TARGET, "BRANCH"))
+        self.assertEqual({k: v for k, v in counts.items() if v},
+                         {"REGFIELD-ONLY": 4, "RA-ZERO": 1, "IMMEDIATE": 3,
+                          "BRANCH": 1, "OPCODE": 2})
 
 
 if __name__ == "__main__":
