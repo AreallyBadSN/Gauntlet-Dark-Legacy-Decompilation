@@ -1,1038 +1,829 @@
 #include "types.h"
-
-/* Midway "MB" model-buffer library model loader (GCN MB_MODEL.CPP TU,
- * .text 0x800B7758-0x800B90A4). This is the objects.ngc / textures.ngc
- * resource loader for the MB (model-buffer) graphics system: it reads the
- * per-world geometry ("objects") and texture ("textures") archives off the
- * disc, allocates model memory from the MLM (ml_mem) arena, sets up the
- * loaded model data (version-checked ngc blocks), and maintains the
- * object-definition and texture-definition lookup tables (binary searched
- * by name / index).
- *
- * TU identity: PDB module MB_MODEL.OBJ, plus the rodata watermark strings
- * "objects.ngc"/"textures.ngc" (0x80115DA8/0x80115DB4) and the assert text
- * lbl_80115F24 (0x80115F24). Real names taken from the
- * Xbox PDB (MBOX_* prefix). GCN .text order is the reverse of the Xbox
- * source order; seven small Xbox helpers/getters (strCopyFix,
- * MBOX_GetObject{Def,Name,Radius}, MBLoadTexturesWait, MBOX_GetTextureName,
- * MBOX_FindObject) are inlined away on GCN, leaving 24 functions.
- *
- * cflags_demo (-O4 no-peephole, -Cpp_exceptions on, -str reuse,readonly):
- * dtk attributes 20 extabindex entries here (one per LR-saving function; the
- * 4 leaf functions BGLoadObjects/BGLoadTextures/MBBackgroundLoading/texidxcmp
- * have none), confirming exceptions-on.
- *
- * Status: NonMatching, 15 of 24 functions byte-exact (BGLoadObjects,
- * BGLoadTextures, MBBackgroundLoading, MBOX_LoadModel, MBOX_AllocModel,
- * MBOX_LockModels, MBOX_ResetModels, MBOX_FindTexture, MBOX_FindTexture_Err,
- * MBOX_NewObject, MBOX_SetObject, MBOX_FindObject, objcmp, texcmp,
- * texidxcmp). Parked (bodies are behavioural skeletons pending full
- * model/texture-def struct + ngc-format reconstruction): the giant
- * SetupModel (0xAB8, inlined ngc parser), the two background/synchronous
- * file loaders (MBOX_BGLoadModelDone/Start, MBOX_LoadModelFixed), the MLM
- * allocator (MBOX_AllocModelMem), the table walkers (MBOX_FindTexture_Sub,
- * MBOX_GetTexDef, MBOX_ReallyFindObject) and MBOX_ResetUnlockedModels.
- */
-
-/* ---- externs: sibling-TU functions (resolved via symbols.txt) ---- */
-extern void* StartFileRead(const char* dir, const char* name, int flags,
-                           int size, void* destination,
-                           void (*callback)(void*));
-extern int   FileSize(const char* dir, const char* name);
-extern int   MLMReadFile(const char* dir, const char* name, int maxLen, void* dest);
-extern void* AllocMem(int size);
-extern void* GetMemBase(void);
-extern int   BytesFree(void);
-extern void  LockMem(int slot);
-extern void  FreeUnlockedMem(int slot);
-extern void  FatalError(const char* fmt, int code);
-extern void  ErrorPrintf(const char* fmt, ...);
-extern void  bulletproof_printf(const char* fmt, ...);
-struct MBObject;
-extern struct MBObject* MBNewObject(s32 idx, void* matrix, void* parent, u32 flags);
-extern int   MBSetObject(void* def, int idx);
-extern void  MBInitPsys(void);
-extern u32   pbGetCPUTime(void);
-extern void  pbSetTime(int t);
-
-extern int   fn_800C7214(int slot);         /* MB file/texture post-load */
-extern void  fn_800C7884(int a);            /* MB texture-region reset */
-extern void  MBLockFonts(int slot);         /* MB lock helper */
-extern void  MBResetUnlockedFonts(int level); /* MB unlock helper */
-extern void  MBResetFonts(void);              /* MB reset helper */
-extern void  MBTreeInit(void);             /* mb_objects reset */
-extern void  fn_800B9E4C(void);             /* mb_objects init */
-extern void  FatalErrorf(const char* fmt, ...);
-
-extern int   strncmp(const char*, const char*, u32);
-extern int   strcmp(const char*, const char*);
-extern char* strncpy(char*, const char*, u32);
-extern char* strcpy(char*, const char*);
-extern int   toupper(int);
-extern void* bsearch(const void*, const void*, u32, u32,
-                     int (*)(const void*, const void*));
-
-/* ---- MB_MODEL globals (resolved via symbols.txt / auto data objects) ---- */
-extern u8*  gWinGlobals;         /* 0x80344FC0 : MB/window manager context */
-extern s32  lbl_80344E88;        /* background-load state / index (-1 = idle) */
-extern s32  lbl_80344E8C;        /* current model/object-def count */
-extern s32  gClockFrameNumber;   /* bulletproof_printf channel arg */
-extern s32  mlmMemUsed;          /* 0x80344F44 : MLM bytes used by models */
+#include "game/ml_mem.h"
 
 /*
- * The background loader addresses this as one 0x4C4-byte object.  The two
- * following symbols are interior linker labels at +0x1C and +0x2C.
+ * MB_MODEL: loads the models of a level. A model is a folder on the disc with
+ * objects.ngc (geometry) and textures.ngc. The file gives each model a slot,
+ * reserves its memory, turns the offsets in the loaded files into pointers and
+ * finds objects and textures by name.
+ *
+ * Built with -inline auto,deferred: the compiler writes the functions in the
+ * reverse of the order they have here, which is the order of the Xbox build's
+ * MB_MODEL.OBJ. The struct, enum and function names come from the Xbox symbols.
+ * MBOX_ReallyFindObject is called MBOX_FindObject_Sub there.
+ *
+ * Made-up names: GCROMTEX, bg_models, the file name arrays, the macros, the
+ * swap helpers and the locals. strCopyFix stands on the Xbox list, but that it
+ * is the code at the start of MBOX_FindTexture_Sub is a guess.
  */
-extern u8   lbl_802A5CF0[0x4C4];
-extern s32  lbl_802A5D0C[4];
-extern u8   lbl_802A5D1C[0x49C];
 
-extern const char lbl_80115DA8[]; /* "objects.ngc" */
-extern const char lbl_80115DB4[]; /* "textures.ngc" (+ pooled MBOX-loading log strings) */
-extern const char lbl_80115F24[]; /* pooled model-error strings ("bad version", "> max models") */
-extern const char lbl_80348C28[7]; /* "static" */
-extern u8 lbl_80129740[];        /* static fallback model buffer */
-extern const char lbl_80348C30[4]; /* "???" */
+/* ---- other files ---- */
+extern MLFILE* StartFileRead(const char* wad, const char* name, int mode, int sizeHint, void* dest,
+                             void (*callback)(MLFILE*));
+extern int FileSize(const char* dir, const char* name);
+extern int MLMReadFile(const char* dir, const char* name, int maxLen, void* dest);
+extern void* AllocMem(int size);
+extern void* GetMemBase(void);
+extern int BytesFree(void);
+extern void LockMem(int level);
+extern void FreeUnlockedMem(int level);
+extern void FatalError(const char* message, int code);
+extern void FatalErrorf(const char* fmt, ...);
+extern void ErrorPrintf(const char* fmt, ...);
+extern void bulletproof_printf(const char* fmt, ...);
+extern struct MBObject* MBNewObject(s32 objid, void* matrix, void* parent, u32 flags);
+extern int MBSetObject(void* object, int objid);
+extern void MBInitPsys(void);
+extern u32 pbGetCPUTime(void);
+extern void pbSetTime(int time);
+extern int fn_800C7214(int model);  /* sets up the textures of a model */
+extern void fn_800C7884(int level); /* frees the textures above a lock level */
+extern void MBLockFonts(int level);
+extern void MBResetUnlockedFonts(int level);
+extern void MBResetFonts(void);
+extern void MBTreeInit(void);
+extern void fn_800B9E4C(void);
 
-/* forward declarations (GCN emit order = reverse Xbox source order) */
-static void  BGLoadTextures(void* rq);
-static void  BGLoadObjects(void* rq);
-int          MBOX_LoadModelFixed(const char* dir, int maxLen, int a, int b, int slot);
-static void  SetupModel();
-int          MBOX_AllocModelMem(int objSize, int texSize, const char* dir);
-int          MBOX_FindTexture_Sub(const char* name, void** out, int lo, int hi, int flag);
-static int   texcmp(const void* a, const void* b);
-static int   texidxcmp(const void* a, const void* b);
-int          MBOX_ReallyFindObject(const char* name, int a, int b, int create);
-static int   objcmp(const void* a, const void* b);
+extern int strcmp(const char* a, const char* b);
+extern int strncmp(const char* a, const char* b, u32 count);
+extern char* strcpy(char* dest, const char* src);
+extern char* strncpy(char* dest, const char* src, u32 count);
+extern int toupper(int c);
+extern void* bsearch(const void* key, const void* base, u32 count, u32 size,
+                     int (*compare)(const void*, const void*));
 
-typedef struct MboxModelLoadSlot {
-    u8* model;
-    s32 objectSize;
-    s32 textureSize;
-    s32 state;
-} MboxModelLoadSlot;
+#define MAX_MODELS 21
+#define MODEL_VERSION 0xF00B000D
+#define STATIC_MODEL "static"
+#define NULL_OBJECT "AAANULLOBJ"
 
-/* Model rows are indexed at 0x10-byte intervals from a four-byte header. */
-typedef struct MboxModelTableRowView {
-    u8 _leading[4];
-    MboxModelLoadSlot slot;
-} MboxModelTableRowView;
+enum PBMODELSTATE {
+    PBM_READY = 0,
+    PBM_LOADING_TEX = 1,
+    PBM_LOADING_GEOM = 2,
+    PBM_LOADING_BG_TEX = 3,
+    PBM_LOADING_BG_PTEX = 4,
+    PBM_LOADING_BG_GEOM = 5,
+    PBM_LOADING_BG = 6,
+    PBM_LOADING = 7,
+    PBM_ALLOCATED = 8,
+    PBM_ERROR = 9,
+    PBM_BAD_VERSION = 10,
+    PBM_LOAD_ERROR = 11
+};
 
-/* GC displacements 0x00-0x80 agree with the Xbox MODELHEADER layout. */
-typedef struct MboxModelHeaderView {
-    char DirName[0x20];
-    char ModelName[0x20];
-    u32 Version;
-    u32 romobj_cnt;
-    u32 romtex_cnt;
-    u32 objdef_cnt;
-    u32 texdef_cnt;
-    u32 romobjs;
-    u32 romtexs;
-    u32 objdefs;
-    u32 texdefs;
-    u32 subobjs;
-    u32 geom;
-    u32 obj_end;
-    u32 tex_start;
-    u32 tex_end;
-    u32 texbits;
-    u16 lmtex_first;
-    u16 lmtex_num;
-    u32 texinfo;
-} MboxModelHeaderView;
+/* What the Find functions do when they find nothing. */
+enum { MBOX_RETURNERR = -1, MBOX_NOERR = 0, MBOX_WARN = 1 };
 
-/* Object records are 0x18 bytes; the target reads their index at 0x14. */
-typedef struct MboxObjectDefView {
-    u8 name[0x10];
-    f32 bndrad;
-    s16 index;
-    s16 nframes;
-} MboxObjectDefView;
+typedef struct OBJDEF {
+    /* 0x00 */ char name[16];
+    /* 0x10 */ f32 bndrad;
+    /* 0x14 */ s16 index;
+    /* 0x16 */ s16 nframes;
+} OBJDEF; /* 0x18 */
 
-/* The 0x40-byte target ROMOBJECT agrees with the PDB through ObjDef. */
-typedef struct MboxRomObjectView {
-    f32 InvRad;
-    f32 BndRad;
-    u32 Flags;
-    s32 SubObjCnt;
-    u16 SubObj0_QWC;
-    u16 SubObj0_TexIdx;
-    u16 SubObj0_LMIdx;
-    s16 SubObj0_LodK;
-    void* SubObjPtr;
-    u32* DataPtr;
-    s32 VertCount;
-    s32 TriCount;
-    s32 IDnum;
-    MboxObjectDefView* ObjDef;
-    s32 Unused[4];
-} MboxRomObjectView;
+typedef struct TEXDEF {
+    /* 0x00 */ char Name[30];
+    /* 0x1E */ s16 Index;
+    /* 0x20 */ u16 Width;
+    /* 0x22 */ u16 Height;
+} TEXDEF; /* 0x24 */
 
-typedef struct MboxBackgroundLoad {
-    u8* objectRead;
-    u8* textureRead;
-    s32 unused;
-    s32 state;
-    s32 done;
-    u32 time;
-} MboxBackgroundLoad;
+typedef struct SUBOBJECT {
+    /* 0x0 */ u16 QWC;
+    /* 0x2 */ u16 TexIdx;
+    /* 0x4 */ u16 LMIdx;
+    /* 0x6 */ s16 LodK;
+} SUBOBJECT; /* 0x8 */
 
-/* The indexed background-load web reaches its record at target offset 0x2CC. */
-typedef struct MboxIndexedBackgroundLoadView {
-    u8 _leading[0x2CC];
-    MboxBackgroundLoad load;
-} MboxIndexedBackgroundLoadView;
+typedef struct ROMOBJECT {
+    /* 0x00 */ f32 InvRad;
+    /* 0x04 */ f32 BndRad;
+    /* 0x08 */ u32 Flags;
+    /* 0x0C */ s32 SubObjCnt;
+    /* 0x10 */ u16 SubObj0_QWC;
+    /* 0x12 */ u16 SubObj0_TexIdx;
+    /* 0x14 */ u16 SubObj0_LMIdx;
+    /* 0x16 */ s16 SubObj0_LodK;
+    /* 0x18 */ SUBOBJECT* SubObjPtr;
+    /* 0x1C */ u32* DataPtr;
+    /* 0x20 */ s32 VertCount;
+    /* 0x24 */ s32 TriCount;
+    /* 0x28 */ s32 IDnum;
+    /* 0x2C */ OBJDEF* ObjDef;
+    /* 0x30 */ s32 Unused[4];
+} ROMOBJECT; /* 0x40 */
 
-typedef struct MboxBackgroundState {
-    u8 unknown[28];
-    s32 modelCount[4];
-    char names[21][32];
-    MboxBackgroundLoad loads[21];
-} MboxBackgroundState;
+/* A texture as it stands in objects.ngc. */
+typedef struct ROMTEX {
+    /* 0x00 */ u8 Format;
+    /* 0x01 */ s8 LodK;
+    /* 0x02 */ u8 MipMaps;
+    /* 0x03 */ u8 Width64;
+    /* 0x04 */ u16 WidthLog2;
+    /* 0x06 */ u16 HeightLog2;
+    /* 0x08 */ u16 Flags;
+    /* 0x0A */ u16 TexPalIndex;
+    /* 0x0C */ u32* TexBase;
+    /* 0x10 */ u16 TexPalCnt;
+    /* 0x12 */ u16 TexShiftIdx;
+    /* 0x14 */ u16 NumFrames;
+    /* 0x16 */ u16 Width;
+    /* 0x18 */ u16 Height;
+    /* 0x1A */ u16 Size;
+    /* 0x1C */ u8 _pad1C[0x24];
+} ROMTEX; /* 0x40 */
 
-/* Target accesses the model-table root at gWinGlobals + 0x30. */
-typedef struct MboxWinGlobalsView {
-    u8 _pad00[0x30];
-    u8* modelTable;
-} MboxWinGlobalsView;
+/* The short form the GameCube version keeps of it (name made up). */
+typedef struct GCROMTEX {
+    /* 0x0 */ u8 Format;
+    /* 0x1 */ s8 Model;
+    /* 0x2 */ u16 Flags;
+    /* 0x4 */ u32* TexBase;
+    /* 0x8 */ u16 TexShiftIdx;
+    /* 0xA */ u16 Width;
+    /* 0xC */ u16 Height;
+    /* 0xE */ s16 Index;
+} GCROMTEX; /* 0x10 */
 
-/* ---- 0x800B7758 : finish a pending background model load ---- */
-int MBOX_BGLoadModelDone(void) {
-    char* strs = (char*)lbl_80115DA8;
-    MboxBackgroundState* background;
-    s32 index;
-    u8* models;
-    u8* indexed;
-    MboxBackgroundLoad* load;
-    MboxModelLoadSlot* model;
-    s32 slot;
-    u8* h;
+typedef struct MODELHEADER {
+    /* 0x00 */ char DirName[32];
+    /* 0x20 */ char ModelName[32];
+    /* 0x40 */ u32 Version;
+    /* 0x44 */ u32 romobj_cnt;
+    /* 0x48 */ u32 romtex_cnt;
+    /* 0x4C */ u32 objdef_cnt;
+    /* 0x50 */ u32 texdef_cnt;
+    /* 0x54 */ ROMOBJECT* romobjs;
+    /* 0x58 */ ROMTEX* romtexs;
+    /* 0x5C */ OBJDEF* objdefs;
+    /* 0x60 */ TEXDEF* texdefs;
+    /* 0x64 */ SUBOBJECT* subobjs;
+    /* 0x68 */ u32* geom;
+    /* 0x6C */ u32* obj_end;
+    /* 0x70 */ u8* tex_start;
+    /* 0x74 */ u8* tex_end;
+    /* 0x78 */ u8* texbits;
+    /* 0x7C */ u16 lmtex_first;
+    /* 0x7E */ u16 lmtex_num;
+    /* 0x80 */ void* texinfo;
+    /* 0x84 */ u32 Unused[7];
+} MODELHEADER; /* 0xA0 */
 
-    background = (MboxBackgroundState*)lbl_802A5CF0;
-    index = lbl_80344E88;
-    models = gWinGlobals;
-    if (index < 0) {
-        return 1;
+typedef struct PBMODELINFO {
+    /* 0x0 */ MODELHEADER* header;
+    /* 0x4 */ u32 geo_size;
+    /* 0x8 */ u32 tex_size;
+    /* 0xC */ enum PBMODELSTATE unready;
+} PBMODELINFO; /* 0x10 */
+
+typedef struct PBGLOBAL_MODEL {
+    /* 0x0 */ s32 count;
+    /* 0x4 */ PBMODELINFO info[MAX_MODELS];
+} PBGLOBAL_MODEL; /* 0x154 */
+
+typedef struct PBGLOBALS {
+    /* 0x00 */ u8 _pad00[0x30];
+    /* 0x30 */ PBGLOBAL_MODEL* model;
+} PBGLOBALS;
+extern PBGLOBALS* gWinGlobals;
+
+/* A model that is loaded while the game goes on. */
+typedef struct modelinfo {
+    /* 0x00 */ MLFILE* objects;
+    /* 0x04 */ MLFILE* textures;
+    /* 0x08 */ MLFILE* lightmaps;
+    /* 0x0C */ s32 state;
+    /* 0x10 */ s32 done;
+    /* 0x14 */ s32 counter;
+} modelinfo; /* 0x18 */
+
+extern u8 lbl_80129740[];     /* the "static" model, part of the program */
+static const char objectsFile[] = "objects.ngc";
+static const char texturesFile[] = "textures.ngc";
+
+extern s32 gClockFrameNumber;
+extern s32 mlmMemUsed;
+
+modelinfo bg_models[MAX_MODELS];
+char lbl_802A5D1C[MAX_MODELS][32]; /* the folder of each model */
+s32 lbl_802A5D0C[4];               /* number of models at each lock level */
+u8 lbl_802A5CF0[0x1C];             /* not used by any function */
+
+s32 lbl_80344E8C; /* number of models */
+s32 lbl_80344E88; /* the model that is loaded in the background, or -1 */
+
+static void strCopyFix(char* dest, const char* src) {
+    while (*src == ' ' || *src == '\t' || *src == '\n') {
+        src++;
     }
-    indexed = (u8*)background + index * sizeof(MboxBackgroundLoad);
-    models = ((MboxWinGlobalsView*)models)->modelTable;
-    model = (MboxModelLoadSlot*)(models + (index << 4) + 4);
-    load = &((MboxIndexedBackgroundLoadView*)indexed)->load;
-    slot = index;
-    switch (((MboxIndexedBackgroundLoadView*)indexed)->load.state) {
-    case 0: {
-        char* objectName;
-        s32 objectSize;
-        u8* objectBuffer;
-
-        objectBuffer = model->model;
-        indexed = models;
-        indexed += slot << 4;
-        objectSize = ((MboxModelLoadSlot*)(indexed + 4))->objectSize;
-        objectName = (char*)background + (slot << 5);
-        model->state = 2;
-        load->objectRead = StartFileRead(objectName += 44, strs, 0, objectSize,
-                                         objectBuffer, BGLoadObjects);
-        load->state = 1;
-        bulletproof_printf(strs + 28, slot, objectName, gClockFrameNumber);
-        break;
+    while (*src != '\0' && *src != ' ' && *src != '\t' && *src != '\n') {
+        *dest = toupper(*src);
+        src++;
+        dest++;
     }
-    case 1: {
-        char* setupName;
-
-        h = load->objectRead + 16;
-        if (*(s32*)h == 0) {
-            break;
-        }
-        *(s32*)h = -1;
-        setupName = (char*)background + (slot << 5);
-        setupName += 44;
-        SetupModel(slot, setupName);
-        load->objectRead = 0;
-        load->state = 2;
-        load->time = pbGetCPUTime();
-        if (model->state >= 9) {
-            return 1;
-        }
-        model->state = 4;
-        break;
-    }
-    case 2: {
-        char* textureName;
-        s32 textureSize;
-        s32 objectSize;
-        u8* objectBuffer;
-
-        textureSize = model->textureSize;
-        objectBuffer = model->model;
-        objectSize = model->objectSize;
-        textureName = (char*)background + (slot << 5);
-        model->state = 3;
-        load->textureRead = StartFileRead(
-            textureName += 44, strs + 12, 0, textureSize,
-            objectBuffer + objectSize, BGLoadTextures);
-        load->state = 3;
-        bulletproof_printf(strs + 72, slot, textureName, gClockFrameNumber);
-        break;
-    }
-    case 3:
-        h = load->textureRead + 16;
-        if (*(s32*)h == 0) {
-            break;
-        }
-        *(s32*)h = -1;
-        load->textureRead = 0;
-        load->state = 4;
-        load->time = pbGetCPUTime();
-        fn_800C7214(slot);
-        if (model->state >= 9) {
-            return 1;
-        }
-        model->state = 0;
-        break;
-    case 4: {
-        char* doneName;
-
-        doneName = (char*)background + (slot << 5);
-        doneName += 44;
-        bulletproof_printf(strs + 120, slot, doneName,
-                           gClockFrameNumber);
-        lbl_80344E88 = -1;
-        load->done = 1;
-        return 1;
-    }
-    }
-    return 0;
+    *dest = '\0';
 }
 
-/* ---- 0x800B79AC : begin the next background model load ---- */
-int MBOX_BGLoadModelStart(const char* dir, int slot) {
-    s32 objSize;
-    char* strs = (char*)lbl_80115DA8;
-    u8* tbl;
-    u8* g;
-    u8* row;
-    u8* ent;
-    s32 texSize;
-    s32 zero;
-
-    tbl = lbl_802A5CF0;
-    g = gWinGlobals;
-    pbSetTime(0);
-    if (lbl_80344E88 >= 0) {
-        FatalError(strs + 160, 0x800000);
+static int objcmp(const void* a, const void* b) {
+    if (a == NULL || b == NULL) {
+        return -1;
     }
-    if (slot < 0) {
-        objSize = FileSize(dir, strs);
-        texSize = FileSize(dir, strs + 12);
-        slot = MBOX_AllocModelMem(objSize, texSize, dir);
-    }
-    row = *(u8**)(g + 48) + (slot << 4) + 4;
-    *(s32*)(row + 12) = 6;
-    bulletproof_printf(strs + 200, slot, dir, *(s32*)(row + 4));
-    lbl_80344E88 = slot;
-    ent = tbl + slot * 24;
-    zero = 0;
-    *(s32*)(ent + 716) = zero;
-    *(s32*)(ent + 720) = zero;
-    *(s32*)(ent + 724) = zero;
-    *(s32*)(ent + 728) = zero;
-    *(s32*)(ent + 732) = zero;
-    *(s32*)(ent + 736) = pbGetCPUTime();
-    ent = tbl + slot * 32;
-    strncpy((char*)(ent + 44), dir, 32);
-    *(u8*)(tbl + slot * 32 + 75) = zero;
-    lbl_80344E88 = slot;
-    return slot;
+    return strncmp(((const OBJDEF*)a)->name, ((const OBJDEF*)b)->name, 15);
 }
 
-/* ---- 0x800B7AC8 / 0x800B7AE8 : per-chunk read-advance callbacks ---- */
-static void BGLoadTextures(void* rq) {
-    s32* r = (s32*)rq;
-    if (r[4] == 1) {
-        return;
-    }
-    r[1] = r[1] + r[2];
-}
+/* Finds an object by name in the models first to last. MBOX_FindObject_Sub on the Xbox. */
+int MBOX_ReallyFindObject(const char* name, int first, int last, int err) {
+    PBGLOBALS* globals = gWinGlobals;
+    MODELHEADER* header;
+    int index;
+    OBJDEF* defs;
+    OBJDEF* def = NULL;
+    int model;
+    int objid;
+    char key[16];
 
-static void BGLoadObjects(void* rq) {
-    s32* r = (s32*)rq;
-    if (r[4] == 1) {
-        return;
+    if (first < 0) {
+        first = 0;
     }
-    r[1] = r[1] + r[2];
-}
-
-/* ---- 0x800B7B08 : is a background model load in progress? ---- */
-int MBBackgroundLoading(void) {
-    s32 n = lbl_80344E88;
-    if (n >= 0) {
-        return n + 1;
+    if (last < 0 || last >= lbl_80344E8C) {
+        last = lbl_80344E8C - 1;
     }
-    return 0;
-}
-
-/* ---- 0x800B7B24 : load a single model (default flags) ---- */
-int MBOX_LoadModel(const char* dir) {
-    return MBOX_LoadModelFixed(dir, 0, 0, 0, -1);
-}
-
-/* ---- 0x800B7B54 : load a single model file into a fixed slot ----
- * The second argument is the object-file read limit, not a buffer:
- * target +0x20 saves incoming r4 and +0xBC forwards it as MLMReadFile's
- * signed maxLen in r5. The allocated model base is its destination in r6.
- */
-int MBOX_LoadModelFixed(const char* dir, int maxLen, int a, int b, int slot) {
-    char* strs;
-    s32 off;
-    MboxModelLoadSlot* row;
-    s32 objSize;
-    u8* nameBase;
-    MboxModelLoadSlot* row2;
-    MboxWinGlobalsView* g;
-    s32 nameOff;
-    s32 got;
-    u8* base;
-    u8 unused[8];
-
-    strs = (char*)lbl_80115DA8;
-    g = (MboxWinGlobalsView*)gWinGlobals;
-    if (slot < 0) {
-        objSize = FileSize(dir, strs);
-        slot = MBOX_AllocModelMem(objSize, FileSize(dir, strs + 12), dir);
-    }
-    off = slot << 4;
-    row = (MboxModelLoadSlot*)(g->modelTable + off + 4);
-    base = row->model;
-    nameBase = lbl_802A5D1C;
-    nameOff = slot << 5;
-    row->state = 2;
-    strncpy((char*)(nameBase + nameOff), dir, 32);
-    nameBase[nameOff + 31] = 0;
-    if (strcmp(dir, lbl_80348C28) != 0) {
-        got = MLMReadFile(dir, strs, maxLen, base);
-        bulletproof_printf(strs + 244, slot, dir, row->objectSize);
-        if ((u32)got > (u32)row->objectSize) {
-            ErrorPrintf(strs + 288, slot, dir, got);
-        }
-    }
-    strncpy((char*)(base + 32), dir, 32);
-    base[63] = 0;
-    SetupModel(slot, dir);
-    if (row->state != 2) {
-        return slot;
-    }
-    row->state = 1;
-    if (strcmp(dir, lbl_80348C28) == 0) {
-        fn_800C7214(slot);
+    if (name == NULL || *name == '\0') {
+        strcpy(key, NULL_OBJECT);
     } else {
-        row2 = (MboxModelLoadSlot*)(
-            ((MboxWinGlobalsView*)gWinGlobals)->modelTable + off + 4);
-        got = MLMReadFile(dir, strs + 12, row2->textureSize,
-                          (void*)((MboxModelHeaderView*)row2->model)->tex_start);
-        if ((u32)((got + 15) & ~15) > (u32)row2->textureSize) {
-            ErrorPrintf(strs + 336, dir);
-        }
-        fn_800C7214(slot);
-    }
-    if (row->state != 1) {
-        return slot;
-    }
-    row->state = 0;
-    return slot;
-}
-
-static inline u16 ModelSwap16(u16 value)
-{
-    u8* bytes;
-
-    bytes = (u8*)&value;
-    return (u16)(bytes[0] | (bytes[1] << 8));
-}
-
-static inline u32 ModelSwap32(u32 value)
-{
-    u32 result;
-    u8* source;
-    u8* destination;
-
-    source = (u8*)&value;
-    destination = (u8*)&result;
-    destination[0] = source[3];
-    destination[1] = source[2];
-    destination[2] = source[1];
-    destination[3] = source[0];
-    return result;
-}
-
-static inline f32 ModelSwapF32(f32 value)
-{
-    u32 result;
-
-    result = ModelSwap32(*(u32*)&value);
-    return *(f32*)&result;
-}
-
-#define MODEL_U16(data, offset) (*(u16*)((data) + (offset)))
-#define MODEL_S16(data, offset) (*(s16*)((data) + (offset)))
-#define MODEL_U32(data, offset) (*(u32*)((data) + (offset)))
-#define MODEL_S32(data, offset) (*(s32*)((data) + (offset)))
-#define MODEL_F32(data, offset) (*(f32*)((data) + (offset)))
-
-/* ---- 0x800B7D44 : parse/verify a loaded ngc model block (giant) ---- */
-static void SetupModel(slot, name)
-int slot;
-const char* name;
-{
-    MboxWinGlobalsView* globals;
-    u8* model;
-    u8* records;
-    u8* record;
-    u8* packed;
-    u8* elements;
-    u8* objectRecord;
-    u32 version;
-    u8 swapData;
-    u32 i;
-    s32 j;
-    s32 trimIndex;
-    s32 offset;
-    s32 objectOffset;
-    s32 packedOffset;
-    s32 elementOffset;
-    s32 count;
-    s32 recordIndex;
-
-    globals = (MboxWinGlobalsView*)gWinGlobals;
-    model = ((MboxModelTableRowView*)(globals->modelTable +
-              (slot << 4)))->slot.model;
-    swapData = 1;
-
-    MODEL_U32(model, 64) = ModelSwap32(MODEL_U32(model, 64));
-    if (MODEL_U32(model, 64) != 0xF00B000D) {
-        swapData = 0;
-        MODEL_U32(model, 64) = ModelSwap32(MODEL_U32(model, 64));
+        strncpy(key, name, 16);
     }
 
-    if (swapData) {
-        MODEL_U32(model, 68) = ModelSwap32(MODEL_U32(model, 68));
-        MODEL_U32(model, 72) = ModelSwap32(MODEL_U32(model, 72));
-        MODEL_U32(model, 76) = ModelSwap32(MODEL_U32(model, 76));
-        MODEL_U32(model, 80) = ModelSwap32(MODEL_U32(model, 80));
-        MODEL_U32(model, 84) = ModelSwap32(MODEL_U32(model, 84));
-        MODEL_U32(model, 88) = ModelSwap32(MODEL_U32(model, 88));
-        MODEL_U32(model, 92) = ModelSwap32(MODEL_U32(model, 92));
-        MODEL_U32(model, 96) = ModelSwap32(MODEL_U32(model, 96));
-        MODEL_U32(model, 100) = ModelSwap32(MODEL_U32(model, 100));
-        MODEL_U32(model, 104) = ModelSwap32(MODEL_U32(model, 104));
-        MODEL_U32(model, 108) = ModelSwap32(MODEL_U32(model, 108));
-        MODEL_U32(model, 112) = ModelSwap32(MODEL_U32(model, 112));
-        MODEL_U32(model, 116) = ModelSwap32(MODEL_U32(model, 116));
-        MODEL_U32(model, 120) = ModelSwap32(MODEL_U32(model, 120));
-        MODEL_U16(model, 124) = ModelSwap16(MODEL_U16(model, 124));
-        MODEL_U16(model, 126) = ModelSwap16(MODEL_U16(model, 126));
-    }
-
-    version = MODEL_U32(model, 64);
-    if (version != 0xF00B000D) {
-        ErrorPrintf(lbl_80115F24, slot, model + 32, version, 0xF00B000D);
-    }
-    strncpy((char*)(model + 32), name, 32);
-    model[63] = 0;
-
-    MODEL_U32(model, 84) = (u32)model + MODEL_U32(model, 84);
-    MODEL_U32(model, 88) = (u32)model + MODEL_U32(model, 88);
-    MODEL_U32(model, 92) = (u32)model + MODEL_U32(model, 92);
-    MODEL_U32(model, 96) = (u32)model + MODEL_U32(model, 96);
-    MODEL_U32(model, 100) = (u32)model + MODEL_U32(model, 100);
-    MODEL_U32(model, 104) = (u32)model + MODEL_U32(model, 104);
-    MODEL_U32(model, 120) = (u32)model + MODEL_U32(model, 120);
-    MODEL_U32(model, 108) = (u32)model + MODEL_U32(model, 108);
-    MODEL_U32(model, 112) = (u32)model +
-                            ((MboxModelTableRowView*)(globals->modelTable +
-                              (slot << 4)))->slot.objectSize;
-    MODEL_U32(model, 116) = (u32)model +
-                            ((MboxModelTableRowView*)(globals->modelTable +
-                              (slot << 4)))->slot.objectSize +
-                            ((MboxModelTableRowView*)(globals->modelTable +
-                              (slot << 4)))->slot.textureSize;
-
-    records = (u8*)MODEL_U32(model, 88);
-    if (swapData) {
-        objectOffset = 0;
-        for (i = 0; i < MODEL_U32(model, 68); i++, objectOffset += 64) {
-            objectRecord = (u8*)MODEL_U32(model, 84) + objectOffset;
-            MODEL_F32(objectRecord, 0) = ModelSwapF32(MODEL_F32(objectRecord, 0));
-            MODEL_F32(objectRecord, 4) = ModelSwapF32(MODEL_F32(objectRecord, 4));
-            MODEL_U32(objectRecord, 8) = ModelSwap32(MODEL_U32(objectRecord, 8));
-            MODEL_U32(objectRecord, 12) = ModelSwap32(MODEL_U32(objectRecord, 12));
-            MODEL_U16(objectRecord, 16) = ModelSwap16(MODEL_U16(objectRecord, 16));
-            MODEL_U16(objectRecord, 18) = ModelSwap16(MODEL_U16(objectRecord, 18));
-            MODEL_U16(objectRecord, 20) = ModelSwap16(MODEL_U16(objectRecord, 20));
-            MODEL_U16(objectRecord, 22) = ModelSwap16(MODEL_U16(objectRecord, 22));
-            MODEL_U32(objectRecord, 24) = ModelSwap32(MODEL_U32(objectRecord, 24));
-            MODEL_U32(objectRecord, 28) = ModelSwap32(MODEL_U32(objectRecord, 28));
-            MODEL_U32(objectRecord, 32) = ModelSwap32(MODEL_U32(objectRecord, 32));
-            MODEL_U32(objectRecord, 36) = ModelSwap32(MODEL_U32(objectRecord, 36));
-            MODEL_U32(objectRecord, 40) = ModelSwap32(MODEL_U32(objectRecord, 40));
-            MODEL_U32(objectRecord, 44) = ModelSwap32(MODEL_U32(objectRecord, 44));
-        }
-
-        offset = 0;
-        for (i = 0; i < MODEL_U32(model, 72); i++, offset += 64) {
-            record = records + offset;
-            MODEL_U16(record, 8) = ModelSwap16(MODEL_U16(record, 8));
-            MODEL_U32(record, 12) = ModelSwap32(MODEL_U32(record, 12));
-            MODEL_U16(record, 18) = ModelSwap16(MODEL_U16(record, 18));
-            MODEL_U16(record, 22) = ModelSwap16(MODEL_U16(record, 22));
-            MODEL_U16(record, 24) = ModelSwap16(MODEL_U16(record, 24));
-        }
-
-        offset = 0;
-        packedOffset = 0;
-        for (i = 0; i < MODEL_U32(model, 72); i++, offset += 64, packedOffset += 16) {
-            record = records + offset;
-            packed = records + packedOffset;
-            packed[0] = record[0];
-            MODEL_U16(packed, 2) = MODEL_U16(record, 8);
-            MODEL_U32(packed, 4) = MODEL_U32(record, 12);
-            MODEL_U16(packed, 8) = MODEL_U16(record, 18);
-            MODEL_U16(packed, 10) = MODEL_U16(record, 22);
-            MODEL_U16(packed, 12) = MODEL_U16(record, 24);
-        }
-        MODEL_U32(model, 128) = (u32)records + MODEL_U32(model, 72) * 16;
-
-        offset = 0;
-        for (i = 0; i < MODEL_U32(model, 76); i++, offset += 24) {
-            record = (u8*)MODEL_U32(model, 92) + offset;
-            MODEL_F32(record, 16) = ModelSwapF32(MODEL_F32(record, 16));
-            MODEL_U16(record, 20) = ModelSwap16(MODEL_U16(record, 20));
-            MODEL_U16(record, 22) = ModelSwap16(MODEL_U16(record, 22));
-        }
-
-        offset = 0;
-        for (i = 0; i < MODEL_U32(model, 80); i++, offset += 36) {
-            record = (u8*)MODEL_U32(model, 96) + offset;
-            MODEL_U16(record, 30) = ModelSwap16(MODEL_U16(record, 30));
-            MODEL_U16(record, 32) = ModelSwap16(MODEL_U16(record, 32));
-            MODEL_U16(record, 34) = ModelSwap16(MODEL_U16(record, 34));
-        }
-    }
-
-    count = (s32)MODEL_U32(model, 80);
-    offset = (count - 1) * 36;
-    for (trimIndex = count - 1; trimIndex >= 0; trimIndex--, offset -= 36) {
-        if (*(s8*)((u8*)MODEL_U32(model, 96) + offset) != 0) {
-            break;
-        }
-        MODEL_U32(model, 80)--;
-    }
-
-    offset = 0;
-    for (i = 0; i < MODEL_U32(model, 68); i++, offset += 64) {
-        record = (u8*)MODEL_U32(model, 84) + offset;
-        MODEL_U32(record, 44) = 0;
-        count = MODEL_S32(record, 12);
-        if (count < 1 || MODEL_U16(record, 16) < 1 || MODEL_U32(record, 28) == 0 ||
-            (count > 1 && MODEL_U32(record, 24) == 0)) {
-            MODEL_S32(record, 12) = 0;
-            continue;
-        }
-
-        MODEL_U32(record, 24) = (u32)model + MODEL_U32(record, 24);
-        MODEL_U32(record, 28) = (u32)model + MODEL_U32(record, 28);
-        if (swapData) {
-            elementOffset = 0;
-            for (j = 0; j < MODEL_S32(record, 12) - 1; j++, elementOffset += 8) {
-                elements = (u8*)MODEL_U32(record, 24) + elementOffset;
-                MODEL_U16(elements, 0) = ModelSwap16(MODEL_U16(elements, 0));
-                MODEL_U16(elements, 2) = ModelSwap16(MODEL_U16(elements, 2));
-                MODEL_U16(elements, 4) = ModelSwap16(MODEL_U16(elements, 4));
-                MODEL_U16(elements, 6) = ModelSwap16(MODEL_U16(elements, 6));
-            }
-        }
-    }
-
-    offset = 0;
-    for (i = 0; i < MODEL_U32(model, 76); i++, offset += 24) {
-        record = (u8*)MODEL_U32(model, 92) + offset;
-        recordIndex = MODEL_S16(record, 20);
-        ((MboxRomObjectView*)((u8*)MODEL_U32(model, 84) +
-          recordIndex * 64))->ObjDef = (MboxObjectDefView*)record;
-    }
-}
-
-/* ---- 0x800B87FC : compute+allocate model memory for a named model ---- */
-int MBOX_AllocModel(const char* dir) {
-    int objSize = FileSize(dir, lbl_80115DA8);
-    int texSize = FileSize(dir, lbl_80115DB4);
-    return MBOX_AllocModelMem(objSize, texSize, dir);
-}
-
-/* ---- 0x800B8854 : allocate a model-memory block from the MLM arena ---- */
-typedef struct ModelRec {
-    s32 unk0;      /* 0x00 */
-    u8* base;      /* 0x04 model memory base */
-    s32 objBytes;  /* 0x08 */
-    s32 texBytes;  /* 0x0C */
-    s32 locked;    /* 0x10 */
-} ModelRec;
-
-int MBOX_AllocModelMem(int objSize, int texSize, const char* dir) {
-    char* strs = (char*)lbl_80115DA8;
-    MboxWinGlobalsView* g;
-    s32 off;
-    s32 memUsed;
-    s32 slot;
-    s32 texAlloc;
-    s32* counter;
-    u8* row;
-    u8* aligned;
-    s32 want;
-    s32 pad;
-
-    objSize = (objSize + 255) & ~255;
-    texAlloc = (texSize + 15) & ~15;
-    g = (MboxWinGlobalsView*)gWinGlobals;
-    counter = (s32*)g->modelTable;
-    slot = (*counter)++;
-    off = slot << 4;
-    lbl_80344E8C = *(s32*)g->modelTable;
-    row = g->modelTable;
-    row += off;
-    ((MboxModelTableRowView*)row)->slot.state = 8;
-    row = g->modelTable;
-    row += off;
-    ((MboxModelTableRowView*)row)->slot.model = NULL;
-    row = g->modelTable;
-    row += off;
-    ((MboxModelTableRowView*)row)->slot.objectSize = 0;
-    row = g->modelTable;
-    row += off;
-    ((MboxModelTableRowView*)row)->slot.textureSize = 0;
-    if (strcmp(dir, lbl_80348C28) != 0) {
-        want = objSize + texAlloc;
-        texAlloc = BytesFree();
-        memUsed = mlmMemUsed;
-        if (slot >= 21) {
-            FatalError(strs + 432, 0x800000);
-        }
-        if (want > texAlloc) {
-            FatalError(strs + 464, 0x800000);
-        }
-        aligned = GetMemBase();
-        pad = 256 - (s32)((u32)aligned & 0xFF);
-        want += pad;
-        aligned += pad;
-        AllocMem(want);
-        texAlloc = texAlloc - BytesFree() - objSize;
-        row = g->modelTable;
-        row += off;
-        ((MboxModelTableRowView*)row)->slot.model = aligned;
-    } else {
-        row = g->modelTable;
-        row += off;
-        ((MboxModelTableRowView*)row)->slot.model = lbl_80129740;
-    }
-    row = g->modelTable;
-    row += off;
-    ((MboxModelTableRowView*)row)->slot.objectSize = objSize;
-    row = g->modelTable;
-    row += off;
-    ((MboxModelTableRowView*)row)->slot.textureSize = texAlloc;
-    bulletproof_printf(strs + 508, slot,
-                       (dir != NULL) ? dir : strs + 496,
-                       memUsed >> 10);
-    bulletproof_printf(strs + 552, mlmMemUsed >> 10, objSize >> 10,
-                       texAlloc >> 10);
-    return slot;
-}
-
-/* ---- 0x800B89EC : lock the current model set at a slot ---- */
-void MBOX_LockModels(int slot) {
-    LockMem(slot);
-    MBLockFonts(slot);
-    lbl_802A5D0C[slot] = lbl_80344E8C;
-}
-
-/* ---- 0x800B8A38 : free all models above the highest lock point ---- */
-void MBOX_ResetUnlockedModels(int slot) {
-    MboxWinGlobalsView* g = (MboxWinGlobalsView*)gWinGlobals;
-
-    fn_800C7884(slot);
-    FreeUnlockedMem(slot);
-    MBResetUnlockedFonts(slot);
-    lbl_80344E8C = lbl_802A5D0C[slot];
-    ((s32*)g->modelTable)[0] = lbl_80344E8C;
-    MBTreeInit();
-    lbl_80344E88 = -1;
-    if (slot == 1) {
-        fn_800B9E4C();
-        MBInitPsys();
-    }
-}
-
-/* ---- 0x800B8AB8 : reset the whole model system ---- */
-void MBOX_ResetModels(void) {
-    MboxWinGlobalsView* g = (MboxWinGlobalsView*)gWinGlobals;
-    MBResetFonts();
-    fn_800C7884(0);
-    lbl_80344E8C = 0;
-    ((s32*)g->modelTable)[0] = 0;
-    lbl_80344E88 = -1;
-}
-
-typedef struct MboxTextureArchive {
-    u8 _pad00[0x4C];
-    u32 objectCount;
-    u32 textureCount;
-    u8 _pad54[8];
-    void* objectDefs;
-    void* textureDefs;
-} MboxTextureArchive;
-
-/* Texture records are 0x24 bytes; both comparators use the index at 0x1E. */
-typedef struct MboxTextureDefView {
-    char Name[0x1E];
-    s16 Index;
-    u16 Width;
-    u16 Height;
-} MboxTextureDefView;
-
-typedef struct MboxModelSlot {
-    u8 _pad00[4];
-    MboxTextureArchive* archive;
-    u8 _pad08[8];
-    s32 locked;
-} MboxModelSlot;
-
-/* ---- 0x800B8B04 : find a texture def by name ---- */
-int MBOX_FindTexture(const char* name, void** out) {
-    return MBOX_FindTexture_Sub(name, out, 0, lbl_80344E8C - 1, 0);
-}
-
-/* ---- 0x800B8B34 : find a texture def by name (error variant) ---- */
-int MBOX_FindTexture_Err(const char* name, void** out, int flag) {
-    return MBOX_FindTexture_Sub(name, out, 0, lbl_80344E8C - 1, flag);
-}
-
-/* ---- 0x800B8B64 : binary-search the texture-def table by name ---- */
-int MBOX_FindTexture_Sub(const char* name, void** out, int lo, int hi, int flag) {
-    char* destination;
-    MboxWinGlobalsView* g;
-    void* result;
-    s32 model;
-    char key[0x24];
-
-    destination = key;
-    result = NULL;
-    g = (MboxWinGlobalsView*)gWinGlobals;
-    while (*name == ' ' || *name == '\t' || *name == '\n') {
-        name++;
-    }
-    while (*name != '\0' && *name != ' ' && *name != '\t' && *name != '\n') {
-        *destination = (char)toupper(*name);
-        name++;
-        destination++;
-    }
-    *destination = '\0';
-    if (lo < 0) {
-        lo = 0;
-    }
-    if (hi < 0 || hi >= lbl_80344E8C) {
-        hi = lbl_80344E8C - 1;
-    }
-    model = lo;
-    lo <<= 4;
-    while (model <= hi) {
-        MboxModelSlot* current =
-            (MboxModelSlot*)(g->modelTable + lo);
-
-        if (current->locked == 0) {
-            result = bsearch(key, current->archive->textureDefs,
-                             current->archive->textureCount, 0x24, texcmp);
-            if (result != NULL) {
-                break;
-            }
-        }
-        model++;
-        lo += 0x10;
-    }
-    if (result == NULL) {
-        if (flag == -1) {
-            return -1;
-        }
-        if (out != NULL) {
-            *out = NULL;
-        }
-        return 0;
-    }
-    {
-        s32 textureIndex = ((MboxTextureDefView*)result)->Index;
-        u32 id = (u16)textureIndex;
-
-        id |= model << 16;
-        if (out != NULL) {
-            *out = result;
-        }
-        return id;
-    }
-}
-
-/* ---- 0x800B8CE8 : texture-name comparator (30 chars) ---- */
-static int texcmp(const void* a, const void* b) {
-    return strncmp((const char*)a, (const char*)b, 0x1e);
-}
-
-static void setTextureKey(s16* destination, s32 value) {
-    *destination = (s16)value;
-}
-
-/* ---- 0x800B8D0C : find a texture def by index ---- */
-#pragma opt_propagation off
-void* MBOX_GetTexDef(int idx) {
-    u8 unused[8];
-    MboxTextureDefView key;
-    u16 textureIndex = idx;
-    MboxWinGlobalsView* g = (MboxWinGlobalsView*)gWinGlobals;
-    s32 bank = idx >> 16;
-    void* result;
-
-    (void)unused;
-    if (bank >= lbl_80344E8C) {
-        result = NULL;
-        goto done;
-    }
-    bank <<= 4;
-    if (((MboxModelSlot*)(g->modelTable + bank))->locked != 0) {
-        result = NULL;
-        goto done;
-    }
-    if (((MboxModelSlot*)(g->modelTable + bank))->archive
-            ->textureCount == 0) {
-        result = NULL;
-        goto done;
-    }
-    setTextureKey(&key.Index, (s16)textureIndex);
-    {
-        MboxModelSlot* slot;
-
-        slot = (MboxModelSlot*)(g->modelTable + bank);
-        result = bsearch(&key, slot->archive->textureDefs,
-                         slot->archive->textureCount, 0x24, texidxcmp);
-    }
-done:
-    result = result != NULL ? result : (void*)lbl_80348C30;
-    return result;
-}
-#pragma opt_propagation reset
-
-/* ---- 0x800B8DC0 : texture-index comparator ---- */
-static int texidxcmp(const void* a, const void* b) {
-    return ((const MboxTextureDefView*)a)->Index -
-           ((const MboxTextureDefView*)b)->Index;
-}
-
-/* ---- 0x800B8DD0 : register a new object def + create an MB object ---- */
-void* MBOX_NewObject(const char* name, void* matrix, void* parent, u32 flags) {
-    int idx = MBOX_ReallyFindObject(name, -1, -1, 1);
-    return MBNewObject(idx, matrix, parent, flags);
-}
-
-/* ---- 0x800B8E20 : register/replace an object def + set an MB object ---- */
-int MBOX_SetObject(void* def, const char* name) {
-    int idx = MBOX_ReallyFindObject(name, -1, -1, 1);
-    return MBSetObject(def, idx);
-}
-
-/* ---- 0x800B8E68 : find an object def by name (no create) ---- */
-int MBOX_FindObject(const char* name) {
-    return MBOX_ReallyFindObject(name, -1, -1, 0);
-}
-
-/* ---- 0x800B8E94 : find-or-register an object def by name ---- */
-#pragma opt_propagation off
-int MBOX_ReallyFindObject(const char* name, int a, int b, int create) {
-    u8 unused[8];
-    char nm[16];
-    const char* strings;
-    MboxWinGlobalsView* win;
-    MboxModelSlot* slot;
-    MboxTextureArchive* model;
-    u8* found;
-    int slotIndex;
-    int objectIndex;
-
-    strings = lbl_80115DA8;
-    found = NULL;
-    win = (MboxWinGlobalsView*)gWinGlobals;
-    if (a < 0) {
-        a = 0;
-    }
-    if (b < 0 || b >= lbl_80344E8C) {
-        b = lbl_80344E8C - 1;
-    }
-
-    if (name == NULL || *(const s8*)name == 0) {
-        strcpy(nm, strings + 580);
-    } else {
-        strncpy(nm, name, 16);
-    }
-
-    slotIndex = a;
-    for (; slotIndex <= b; slotIndex++) {
-        slot = (MboxModelSlot*)(win->modelTable + slotIndex * 16);
-        if (slot->locked == 0) {
-            model = slot->archive;
-            found = bsearch(nm, model->objectDefs,
-                            model->objectCount, 24, objcmp);
-            if (found != NULL) {
+    for (model = first; model <= last; model++) {
+        if (globals->model->info[model].unready == PBM_READY) {
+            header = globals->model->info[model].header;
+            defs = header->objdefs;
+            def = bsearch(key, defs, header->objdef_cnt, sizeof(OBJDEF), objcmp);
+            if (def != NULL) {
                 break;
             }
         }
     }
 
-    if (found == NULL) {
-        if (create == -1) {
+    if (def == NULL) {
+        if (err == MBOX_RETURNERR) {
             return -1;
         }
-
-        strcpy(nm, strings + 580);
-        slotIndex = 0;
-        for (; slotIndex < lbl_80344E8C; slotIndex++) {
-            slot = (MboxModelSlot*)(win->modelTable + slotIndex * 16);
-            if (slot->locked == 0) {
-                model = slot->archive;
-                found = bsearch(nm, model->objectDefs,
-                                model->objectCount, 24, objcmp);
-                if (found != NULL) {
+        strcpy(key, NULL_OBJECT);
+        for (model = 0; model < lbl_80344E8C; model++) {
+            if (globals->model->info[model].unready == PBM_READY) {
+                header = globals->model->info[model].header;
+                defs = header->objdefs;
+            def = bsearch(key, defs, header->objdef_cnt, sizeof(OBJDEF), objcmp);
+                if (def != NULL) {
                     break;
                 }
             }
         }
     }
-
-    if (found == NULL) {
-        FatalErrorf(strings + 592, name, nm);
+    if (def == NULL) {
+        FatalErrorf("MBOX_FindObject: %s(%s)", name, key);
     }
 
-    slot = (MboxModelSlot*)(win->modelTable + slotIndex * 16);
-    model = slot->archive;
-    if (model->objectCount == 0) {
-        objectIndex = (found - (u8*)model->objectDefs) / 24;
+    header = globals->model->info[model].header;
+    if (header->objdef_cnt == 0) {
+        index = def - header->objdefs;
     } else {
-        objectIndex = ((MboxObjectDefView*)found)->index;
+        index = def->index;
     }
-    return (u16)objectIndex | (slotIndex << 16);
+    objid = (index & 0xFFFF) | (model << 16);
+    return objid;
 }
-#pragma opt_propagation reset
 
-/* ---- 0x800B9068 : object-name comparator (15 chars, null-safe) ---- */
-static int objcmp(const void* a, const void* b) {
-    if (a == 0 || b == 0) {
-        return -1;
+int MBOX_FindObject(const char* name) {
+    return MBOX_ReallyFindObject(name, -1, -1, MBOX_NOERR);
+}
+
+int MBOX_SetObject(void* object, const char* name) {
+    return MBSetObject(object, MBOX_ReallyFindObject(name, -1, -1, MBOX_WARN));
+}
+
+struct MBObject* MBOX_NewObject(const char* name, void* matrix, void* parent, u32 flags) {
+    return MBNewObject(MBOX_ReallyFindObject(name, -1, -1, MBOX_WARN), matrix, parent, flags);
+}
+
+static int texidxcmp(const void* a, const void* b) {
+    return ((const TEXDEF*)a)->Index - ((const TEXDEF*)b)->Index;
+}
+
+TEXDEF* MBOX_GetTexDef(int texidx) {
+    TEXDEF key;
+    int model = texidx >> 16;
+    PBGLOBALS* globals = gWinGlobals;
+    int index = texidx & 0xFFFF;
+    MODELHEADER* header;
+
+    if (model >= lbl_80344E8C) {
+        return NULL;
     }
-    return strncmp((const char*)a, (const char*)b, 0xf);
+    if (globals->model->info[model].unready != PBM_READY) {
+        return NULL;
+    }
+    if (globals->model->info[model].header->texdef_cnt == 0) {
+        return NULL;
+    }
+    key.Index = index;
+    header = globals->model->info[model].header;
+    return bsearch(&key, header->texdefs, header->texdef_cnt, sizeof(TEXDEF), texidxcmp);
+}
+
+/* The name of a texture. */
+char* MBOX_GetTextureName(int texidx) {
+    TEXDEF* def = MBOX_GetTexDef(texidx);
+
+    return def != NULL ? def->Name : "???";
+}
+
+static int texcmp(const void* a, const void* b) {
+    return strncmp(((const TEXDEF*)a)->Name, ((const TEXDEF*)b)->Name, 30);
+}
+
+/* Finds a texture by name in the models first to last. */
+int MBOX_FindTexture_Sub(const char* name, TEXDEF** texdef, int first, int last, int err) {
+    PBGLOBALS* globals = gWinGlobals;
+    TEXDEF* def = NULL;
+    int model;
+    int texidx;
+    int index;
+    char key[36];
+
+    strCopyFix(key, name);
+    if (first < 0) {
+        first = 0;
+    }
+    if (last < 0 || last >= lbl_80344E8C) {
+        last = lbl_80344E8C - 1;
+    }
+    for (model = first; model <= last; model++) {
+        if (globals->model->info[model].unready == PBM_READY) {
+            MODELHEADER* header = globals->model->info[model].header;
+            def = bsearch(key, header->texdefs, header->texdef_cnt, sizeof(TEXDEF), texcmp);
+            if (def != NULL) {
+                break;
+            }
+        }
+    }
+    if (def == NULL) {
+        if (err == MBOX_RETURNERR) {
+            return -1;
+        }
+        if (texdef != NULL) {
+            *texdef = NULL;
+        }
+        return 0;
+    }
+    index = def->Index & 0xFFFF;
+    texidx = index | (model << 16);
+    if (texdef != NULL) {
+        *texdef = def;
+    }
+    return texidx;
+}
+
+int MBOX_FindTexture_Err(const char* name, TEXDEF** texdef, int err) {
+    return MBOX_FindTexture_Sub(name, texdef, 0, lbl_80344E8C - 1, err);
+}
+
+int MBOX_FindTexture(const char* name, TEXDEF** texdef) {
+    return MBOX_FindTexture_Sub(name, texdef, 0, lbl_80344E8C - 1, MBOX_NOERR);
+}
+
+void MBOX_ResetModels(void) {
+    PBGLOBALS* globals = gWinGlobals;
+
+    MBResetFonts();
+    fn_800C7884(0);
+    globals->model->count = lbl_80344E8C = 0;
+    lbl_80344E88 = -1;
+}
+
+/* Forgets every model that was loaded after the lock of this level. */
+void MBOX_ResetUnlockedModels(int level) {
+    PBGLOBALS* globals = gWinGlobals;
+
+    fn_800C7884(level);
+    FreeUnlockedMem(level);
+    MBResetUnlockedFonts(level);
+    lbl_80344E8C = lbl_802A5D0C[level];
+    globals->model->count = lbl_80344E8C;
+    MBTreeInit();
+    lbl_80344E88 = -1;
+    if (level == 1) {
+        fn_800B9E4C();
+        MBInitPsys();
+    }
+}
+
+void MBOX_LockModels(int level) {
+    LockMem(level);
+    MBLockFonts(level);
+    lbl_802A5D0C[level] = lbl_80344E8C;
+}
+
+int MBOX_AllocModelMem(int objsize, int texsize, const char* desc) {
+    PBGLOBALS* globals = gWinGlobals;
+    u8* base;
+    int size;
+    int pad;
+    int memused;
+    int memfree;
+    int model;
+
+    model = globals->model->count++;
+    lbl_80344E8C = globals->model->count;
+    globals->model->info[model].unready = PBM_ALLOCATED;
+    globals->model->info[model].header = NULL;
+    globals->model->info[model].geo_size = 0;
+    globals->model->info[model].tex_size = 0;
+    objsize = (objsize + 255) & ~255;
+    texsize = (texsize + 15) & ~15;
+    if (strcmp(desc, STATIC_MODEL) != 0) {
+        size = objsize + texsize;
+        memfree = BytesFree();
+        memused = mlmMemUsed;
+        if (model >= MAX_MODELS) {
+            FatalError("MBOX_AllocModel: > max models", 0x800000);
+        }
+        if (size > memfree) {
+            FatalError("Not enough mem to alloc model", 0x800000);
+        }
+        base = GetMemBase();
+        pad = 256 - ((u32)base & 255);
+        size += pad;
+        base += pad;
+        AllocMem(size);
+        texsize = memfree - BytesFree() - objsize;
+        globals->model->info[model].header = (MODELHEADER*)base;
+    } else {
+        globals->model->info[model].header = (MODELHEADER*)lbl_80129740;
+    }
+    globals->model->info[model].geo_size = objsize;
+    globals->model->info[model].tex_size = texsize;
+    bulletproof_printf("==== ALLOC model[%d]=%-16s, MEM:%06dk -> ", model, desc != NULL ? desc : "<NO DESC>",
+                       memused >> 10);
+    bulletproof_printf("%06dK  [GEO=%dK TEX=%dK]\n", mlmMemUsed >> 10, objsize >> 10, texsize >> 10);
+    return model;
+}
+
+int MBOX_AllocModel(const char* dir) {
+    int objsize = FileSize(dir, objectsFile);
+    int texsize = FileSize(dir, texturesFile);
+
+    return MBOX_AllocModelMem(objsize, texsize, dir);
+}
+
+/* The files come from a PC, so their numbers stand the other way round. */
+static inline u16 Swap16(u16 value) {
+    u8* src = (u8*)&value;
+
+    return src[0] | (src[1] << 8);
+}
+
+static inline u32 Swap32(u32 value) {
+    u32 result;
+    u8* src = (u8*)&value;
+    u8* dest = (u8*)&result;
+
+    dest[0] = src[3];
+    dest[1] = src[2];
+    dest[2] = src[1];
+    dest[3] = src[0];
+    return result;
+}
+
+static inline f32 SwapF32(f32 value) {
+    u32 result = Swap32(*(u32*)&value);
+
+    return *(f32*)&result;
+}
+
+#define SWAP16(x) ((x) = Swap16(x))
+#define SWAP32(x) (*(u32*)&(x) = Swap32(*(u32*)&(x)))
+#define SWAPF32(x) ((x) = SwapF32(x))
+#define RELOCATE(type, x) ((x) = (type)((u32)header + (u32)(x)))
+
+/* Turns the offsets in a loaded objects.ngc into pointers. */
+static void SetupModel(int model, const char* name) {
+    PBGLOBALS* globals = gWinGlobals;
+    PBMODELINFO* info = &globals->model->info[model];
+    MODELHEADER* header = info->header;
+    u8 swap = 1;
+    ROMTEX* tex;
+    u32 i;
+    int j;
+
+    SWAP32(header->Version);
+    if (header->Version != MODEL_VERSION) {
+        swap = 0;
+        SWAP32(header->Version);
+    }
+    if (swap) {
+        SWAP32(header->romobj_cnt);
+        SWAP32(header->romtex_cnt);
+        SWAP32(header->objdef_cnt);
+        SWAP32(header->texdef_cnt);
+        SWAP32(header->romobjs);
+        SWAP32(header->romtexs);
+        SWAP32(header->objdefs);
+        SWAP32(header->texdefs);
+        SWAP32(header->subobjs);
+        SWAP32(header->geom);
+        SWAP32(header->obj_end);
+        SWAP32(header->tex_start);
+        SWAP32(header->tex_end);
+        SWAP32(header->texbits);
+        SWAP16(header->lmtex_first);
+        SWAP16(header->lmtex_num);
+    }
+    if (header->Version != MODEL_VERSION) {
+        ErrorPrintf("model[%d]=%s has a bad version (%08x) (want %08x)\n", model, header->ModelName,
+                    header->Version, MODEL_VERSION);
+    }
+    strncpy(header->ModelName, name, 32);
+    header->ModelName[31] = '\0';
+
+    RELOCATE(ROMOBJECT*, header->romobjs);
+    RELOCATE(ROMTEX*, header->romtexs);
+    RELOCATE(OBJDEF*, header->objdefs);
+    RELOCATE(TEXDEF*, header->texdefs);
+    RELOCATE(SUBOBJECT*, header->subobjs);
+    RELOCATE(u32*, header->geom);
+    RELOCATE(u8*, header->texbits);
+    RELOCATE(u32*, header->obj_end);
+    header->tex_start = (u8*)((u32)header + globals->model->info[model].geo_size);
+    header->tex_end =
+        (u8*)((u32)header + globals->model->info[model].geo_size + globals->model->info[model].tex_size);
+
+    tex = header->romtexs;
+    if (swap) {
+        GCROMTEX* gctex = (GCROMTEX*)tex;
+
+        for (i = 0; i < header->romobj_cnt; i++) {
+            ROMOBJECT* obj = &header->romobjs[i];
+
+            SWAPF32(obj->InvRad);
+            SWAPF32(obj->BndRad);
+            SWAP32(obj->Flags);
+            SWAP32(obj->SubObjCnt);
+            SWAP16(obj->SubObj0_QWC);
+            SWAP16(obj->SubObj0_TexIdx);
+            SWAP16(obj->SubObj0_LMIdx);
+            SWAP16(*(u16*)&obj->SubObj0_LodK);
+            SWAP32(obj->SubObjPtr);
+            SWAP32(obj->DataPtr);
+            SWAP32(obj->VertCount);
+            SWAP32(obj->TriCount);
+            SWAP32(obj->IDnum);
+            SWAP32(obj->ObjDef);
+        }
+        for (i = 0; i < header->romtex_cnt; i++) {
+            ROMTEX* src = &tex[i];
+
+            SWAP16(src->Flags);
+            SWAP32(src->TexBase);
+            SWAP16(src->TexShiftIdx);
+            SWAP16(src->Width);
+            SWAP16(src->Height);
+        }
+        for (i = 0; i < header->romtex_cnt; i++) {
+            ROMTEX* src = &tex[i];
+            GCROMTEX* dest = &gctex[i];
+
+            dest->Format = src->Format;
+            dest->Flags = src->Flags;
+            dest->TexBase = src->TexBase;
+            dest->TexShiftIdx = src->TexShiftIdx;
+            dest->Width = src->Width;
+            dest->Height = src->Height;
+        }
+        header->texinfo = &gctex[header->romtex_cnt];
+        for (i = 0; i < header->objdef_cnt; i++) {
+            OBJDEF* def = &header->objdefs[i];
+
+            SWAPF32(def->bndrad);
+            SWAP16(*(u16*)&def->index);
+            SWAP16(*(u16*)&def->nframes);
+        }
+        for (i = 0; i < header->texdef_cnt; i++) {
+            TEXDEF* def = &header->texdefs[i];
+
+            SWAP16(*(u16*)&def->Index);
+            SWAP16(def->Width);
+            SWAP16(def->Height);
+        }
+    }
+
+    for (j = header->texdef_cnt - 1; j >= 0; j--) {
+        if (header->texdefs[j].Name[0] != '\0') {
+            break;
+        }
+        header->texdef_cnt--;
+    }
+
+    for (i = 0; i < header->romobj_cnt; i++) {
+        ROMOBJECT* obj = &header->romobjs[i];
+
+        obj->ObjDef = NULL;
+        if (obj->SubObjCnt < 1 || obj->SubObj0_QWC < 1 || obj->DataPtr == NULL ||
+            (obj->SubObjCnt > 1 && obj->SubObjPtr == NULL)) {
+            obj->SubObjCnt = 0;
+        } else {
+            RELOCATE(SUBOBJECT*, obj->SubObjPtr);
+            RELOCATE(u32*, obj->DataPtr);
+            if (swap) {
+                for (j = 0; j < obj->SubObjCnt - 1; j++) {
+                    SUBOBJECT* sub = &obj->SubObjPtr[j];
+
+                    SWAP16(sub->QWC);
+                    SWAP16(sub->TexIdx);
+                    SWAP16(sub->LMIdx);
+                    SWAP16(*(u16*)&sub->LodK);
+                }
+            }
+        }
+    }
+
+    for (i = 0; i < header->objdef_cnt; i++) {
+        header->romobjs[header->objdefs[i].index].ObjDef = &header->objdefs[i];
+    }
+}
+
+void MBLoadTexturesWait(const char* dir, int model) {
+    PBGLOBALS* globals = gWinGlobals;
+    PBMODELINFO* info = &globals->model->info[model];
+    u32 size = MLMReadFile(dir, texturesFile, info->tex_size, info->header->tex_start);
+
+    size = (size + 15) & ~15;
+    if (size > info->tex_size) {
+        ErrorPrintf("tex %s load size (%x) > alloc size (%x)\n", dir, size, info->tex_size);
+    }
+    fn_800C7214(model);
+}
+
+/* Loads a model and waits for it. */
+int MBOX_LoadModelFixed(const char* dir, int maxsize, int unused1, int unused2, int model) {
+    PBGLOBALS* globals = gWinGlobals;
+    PBMODELINFO* info;
+    MODELHEADER* header;
+    u32 size;
+
+    if (model < 0) {
+        model = MBOX_AllocModel(dir);
+    }
+    info = &globals->model->info[model];
+    header = info->header;
+    info->unready = PBM_LOADING_GEOM;
+    strncpy(lbl_802A5D1C[model], dir, 32);
+    lbl_802A5D1C[model][31] = '\0';
+    if (strcmp(dir, STATIC_MODEL) != 0) {
+        size = MLMReadFile(dir, objectsFile, maxsize, header);
+        bulletproof_printf("=== LFIXED model[%d]=%-15s, size=0x%08x\n", model, dir, info->geo_size);
+        if (size > info->geo_size) {
+            ErrorPrintf("model[%d]=%s load size (%x) > alloc size (%x)\n", model, dir, size, info->geo_size);
+        }
+    }
+    strncpy(header->ModelName, dir, 32);
+    header->ModelName[31] = '\0';
+    SetupModel(model, dir);
+    if (info->unready != PBM_LOADING_GEOM) {
+        return model;
+    }
+    info->unready = PBM_LOADING_TEX;
+    if (strcmp(dir, STATIC_MODEL) == 0) {
+        fn_800C7214(model);
+    } else {
+        MBLoadTexturesWait(dir, model);
+    }
+    if (info->unready != PBM_LOADING_TEX) {
+        return model;
+    }
+    info->unready = PBM_READY;
+    return model;
+}
+
+int MBOX_LoadModel(const char* dir) {
+    return MBOX_LoadModelFixed(dir, 0, 0, 0, -1);
+}
+
+/* The number of the model that is loaded in the background plus one, or 0. */
+int MBBackgroundLoading(void) {
+    if (lbl_80344E88 >= 0) {
+        return lbl_80344E88 + 1;
+    }
+    return 0;
+}
+
+static void BGLoadObjects(MLFILE* file) {
+    if (file->done != FINFO_READY) {
+        file->destbuf += file->destbufsize;
+    }
+}
+
+static void BGLoadTextures(MLFILE* file) {
+    if (file->done != FINFO_READY) {
+        file->destbuf += file->destbufsize;
+    }
+}
+
+int MBOX_BGLoadModelStart(const char* dir, int model) {
+    PBGLOBALS* globals = gWinGlobals;
+    PBMODELINFO* info;
+
+    pbSetTime(0);
+    if (lbl_80344E88 >= 0) {
+        FatalError("MBOX_BGLoadModelStart: bg_model >= 0", 0x800000);
+    }
+    if (model < 0) {
+        model = MBOX_AllocModel(dir);
+    }
+    info = &globals->model->info[model];
+    info->unready = PBM_LOADING_BG;
+    bulletproof_printf("============ BGLOAD model[%d]=%s alloc=%x\n", model, dir, info->geo_size);
+    lbl_80344E88 = model;
+    bg_models[model].objects = NULL;
+    bg_models[model].textures = NULL;
+    bg_models[model].lightmaps = NULL;
+    bg_models[model].state = 0;
+    bg_models[model].done = 0;
+    bg_models[model].counter = pbGetCPUTime();
+    strncpy(lbl_802A5D1C[model], dir, 32);
+    lbl_802A5D1C[model][31] = '\0';
+    lbl_80344E88 = model;
+    return model;
+}
+
+/* Does the next step of the background load. Returns 1 when there is nothing left to do. */
+int MBOX_BGLoadModelDone(void) {
+    PBGLOBALS* globals = gWinGlobals;
+    modelinfo* bg;
+    PBMODELINFO* info;
+    int model;
+    void* dest;
+    int size;
+
+    if (lbl_80344E88 < 0) {
+        return 1;
+    }
+    info = &globals->model->info[lbl_80344E88];
+    bg = &bg_models[lbl_80344E88];
+    model = lbl_80344E88;
+    switch (bg->state) {
+    case 0:
+        dest = info->header;
+        size = globals->model->info[model].geo_size;
+        info->unready = PBM_LOADING_GEOM;
+        bg->objects = StartFileRead(lbl_802A5D1C[model], objectsFile, 0, size, dest, BGLoadObjects);
+        bg->state = 1;
+        bulletproof_printf("MBOX loading(%d): %s/objects.ps2 [Time=%d]\n", model, lbl_802A5D1C[model],
+                           gClockFrameNumber);
+        break;
+    case 1:
+        if (bg->objects->done != FINFO_IN_USE) {
+            bg->objects->done = FINFO_FREE;
+            SetupModel(model, lbl_802A5D1C[model]);
+            bg->objects = NULL;
+            bg->state = 2;
+            bg->counter = pbGetCPUTime();
+            if (info->unready >= PBM_ERROR) {
+                return 1;
+            }
+            info->unready = PBM_LOADING_BG_PTEX;
+        }
+        break;
+    case 2:
+        size = info->tex_size;
+        dest = (u8*)info->header + info->geo_size;
+        info->unready = PBM_LOADING_BG_TEX;
+        bg->textures = StartFileRead(lbl_802A5D1C[model], texturesFile, 0, size, dest, BGLoadTextures);
+        bg->state = 3;
+        bulletproof_printf("MBOX loading(%d): %s/textures.ps2 [Time=%d]\n", model, lbl_802A5D1C[model],
+                           gClockFrameNumber);
+        break;
+    case 3:
+        if (bg->textures->done != FINFO_IN_USE) {
+            bg->textures->done = FINFO_FREE;
+            bg->textures = NULL;
+            bg->state = 4;
+            bg->counter = pbGetCPUTime();
+            fn_800C7214(model);
+            if (info->unready >= PBM_ERROR) {
+                return 1;
+            }
+            info->unready = PBM_READY;
+        }
+        break;
+    case 4:
+        bulletproof_printf("MBOX loading(%d) %s: done [TIME=%d]\n", model, lbl_802A5D1C[model],
+                           gClockFrameNumber);
+        lbl_80344E88 = -1;
+        bg->done = 1;
+        return 1;
+    }
+    return 0;
 }

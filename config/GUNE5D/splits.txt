@@ -479,6 +479,10 @@ game/mb/mb_model.c:
 	extab       start:0x800077E0 end:0x80007880
 	extabindex  start:0x8000BC20 end:0x8000BD10
 	.text       start:0x800B7758 end:0x800B90A4
+	.rodata     start:0x80115DA8 end:0x80116010
+	.bss        start:0x802A5CF0 end:0x802A61B8
+	.sbss       start:0x80344E88 end:0x80344E90
+	.sdata2     start:0x80348C28 end:0x80348C38
 
 game/mb/mb_objects.c:
 	extab       start:0x80007880 end:0x80007900
