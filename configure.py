@@ -519,7 +519,9 @@ config.libs = [
             Object(NonMatching, "game/ui/options.c", cflags=cflags_demo),
             Object(NonMatching, "game/ui/message.c", cflags=cflags_demo),
             Object(NonMatching, "game/ui/screensaver.c", cflags=cflags_demo),
-            Object(NonMatching, "game/ui/auxscreen.c", cflags=cflags_demo),
+            # Deferred inlining with reversed definition order, see the note in the file.
+            Object(Matching, "game/ui/auxscreen.c",
+                   cflags=cflags_demo + ["-inline auto,deferred"]),
             # Deferred inlining with reversed definition order, see the note in the file.
             Object(NonMatching, "game/ui/select.c",
                    cflags=cflags_demo + ["-inline auto,deferred"]),

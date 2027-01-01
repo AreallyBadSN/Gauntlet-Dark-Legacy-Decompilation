@@ -34,6 +34,11 @@ calls it benign because `not any(blob)` treats every all-zero datum as a
 pointer table. The obvious cure would have hidden a real defect and fixed
 nothing measurable. The shipped discriminant is the object's own relocation
 table.
+
+UPDATE: auxscreen.c has since been rewritten and matches, so the wrong 0.0 is
+gone and the compiler numbers its anonymous data differently. The tests below
+use the new numbers: `@562` and `@563` are the two switch tables (`@164` and
+`@165` above), `@552`, `@553` and `@555` are plain constants.
 """
 import sys
 import unittest
@@ -56,12 +61,12 @@ class RelocationEvidence(unittest.TestCase):
             raise unittest.SkipTest("auxscreen.o not built in this tree")
 
     def test_a_relocated_data_table_is_reported_relocated(self):
-        for symbol in ("@164", "@165"):
+        for symbol in ("@562", "@563"):
             self.assertIs(fndiff.datum_is_relocated(symbol, AUXSCREEN), True,
                           symbol)
 
     def test_a_plain_constant_pool_entry_is_not(self):
-        for symbol in ("@218", "@219", "@355"):
+        for symbol in ("@552", "@553", "@555"):
             self.assertIs(fndiff.datum_is_relocated(symbol, AUXSCREEN), False,
                           symbol)
 
@@ -69,7 +74,7 @@ class RelocationEvidence(unittest.TestCase):
         """`None` and `False` mean different things and a guard must not
         confuse a symbol it cannot find with one it cleared."""
         self.assertIsNone(fndiff.datum_is_relocated("lbl_80345A80", AUXSCREEN))
-        self.assertIsNone(fndiff.datum_is_relocated("@164", None))
+        self.assertIsNone(fndiff.datum_is_relocated("@562", None))
 
     def test_relocations_are_read_per_section(self):
         table = fndiff.object_relocation_offsets(AUXSCREEN)
@@ -93,7 +98,7 @@ class TheShapeHeuristicIsNotTheDiscriminant(unittest.TestCase):
     def test_the_relocation_discriminant_does_not_clear_it(self):
         if not AUXSCREEN.exists():
             self.skipTest("auxscreen.o not built in this tree")
-        self.assertIs(fndiff.datum_is_relocated("@355", AUXSCREEN), False)
+        self.assertIs(fndiff.datum_is_relocated("@552", AUXSCREEN), False)
 
 
 class PoolRowClasses(unittest.TestCase):

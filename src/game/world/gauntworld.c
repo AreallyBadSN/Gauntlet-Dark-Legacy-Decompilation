@@ -474,7 +474,7 @@ extern s32  lbl_8034488C;
 extern s32  lbl_8034484C;
 extern s32  lbl_8034486C;
 extern s32  lbl_80344884;
-extern s32  lbl_8023E558[];
+extern s32  good_wiz[];
 extern f32  gDefaultPlayerPosition[3];
 extern s32  towerGetRuneNearStat(s32 player, s32 world);
 extern void WorldSaveInitState(void);
@@ -1468,7 +1468,7 @@ chk:
     CreateDynobjGrid();
     fn_8005D04C();
     good_wiz_state = 0;
-    lbl_8023E558[24] = 0;
+    good_wiz[24] = 0;
     lbl_80344884 = 0;
     if (sMusicTrackHi == 13) {
         SumnerInit();

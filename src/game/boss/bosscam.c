@@ -139,7 +139,7 @@ extern Player gPlayers[4];
 extern Effect Effects[];
 extern Transmitter* CurTransmitter;
 extern ViewWindow* lbl_80344EE8;
-extern GoodWizState lbl_8023E558;
+extern GoodWizState good_wiz;
 extern s32 good_wiz_state;
 extern void* lbl_80257630[4];
 extern f32 lbl_80127D40[];
@@ -763,8 +763,8 @@ static void BossCamBossCalc(void) {
 
     if (lbl_803443A8 != 0) {
         selectMode = 1;
-        if (good_wiz_state != 0 && lbl_8023E558.node != NULL) {
-            focus = lbl_8023E558.pos;
+        if (good_wiz_state != 0 && good_wiz.node != NULL) {
+            focus = good_wiz.pos;
             selectMode = 2;
             bossrad = 4.0f;
             newattn[0] = focus[0] + lbl_803443D0->wizOffset[0];
