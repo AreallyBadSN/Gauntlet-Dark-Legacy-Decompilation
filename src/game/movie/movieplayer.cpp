@@ -1,3 +1,6 @@
+/* All functions are exact. Still open: the first two constants. The original has
+ * 0.0 before 1.0, here 1.0 comes first, so something that we don't know uses 0.0
+ * before SetDrawState does. */
 #include "game/movie/movie.h"
 #include "dolphin/pad.h"
 #include "dolphin/gx/GXVert.h"
@@ -57,6 +60,16 @@ extern u8 lbl_80344A5D;
 extern s32 sSeconds;
 extern s32 lbl_80343B4C;
 }
+
+class MoviePlayerBase {
+public:
+    virtual ~MoviePlayerBase();
+    virtual u8 Open(const char* name) = 0;
+    virtual bool Update(u8* texture, f32 elapsed) = 0;
+    virtual void Close() = 0;
+};
+
+MoviePlayerBase::~MoviePlayerBase() {}
 
 /* The memory operators (see movienew.h). The written-out copies of the two
  * delete operators are in this file; g3d/mb_blit.c uses one of them too. The
@@ -140,14 +153,6 @@ typedef struct MovieStreamHeader {
     /* 0x30 */ u32 _30;
 } MovieStreamHeader;
 
-class MoviePlayerBase {
-public:
-    virtual ~MoviePlayerBase() {}
-    virtual u8 Open(const char* name) = 0;
-    virtual bool Update(u8* texture, f32 elapsed) = 0;
-    virtual void Close() = 0;
-};
-
 class MoviePlayer : public MoviePlayerBase {
 public:
     /* 0x004 */ f32 playTime;
@@ -203,80 +208,82 @@ MoviePlayer::~MoviePlayer() {
     }
 }
 
-/* Read the head of the .avi file. Open: a few registers. */
+/* Read the head of the .avi file. */
 u8 MoviePlayer::ReadHeader(u8* header) {
+    u8* data;
+    u8* size;
+    u8* format;
+    u8* list;
+    u8* sound;
     int offset;
-    u8* q;
-    int next;
-    u8* p;
+    int next; /* the second stream */
 
     hasAudio = 0;
     if (ReadF32LE(header) != 0x46464952 || ReadF32LE(header + 8) != 0x20495641) { /* RIFF, AVI */
         return 0;
     }
     offset = ReadF32LE(header + 0x1C) + 0x20;
-    p = header + offset;
-    if (ReadF32LE(p) != 0x5453494C) { /* LIST */
+    data = header + offset;
+    if (ReadF32LE(data) != 0x5453494C) { /* LIST */
         return 0;
     }
-    next = ReadF32LE(p + 4) + 8;
-    next = offset + next;
+    next = offset + ReadF32LE(data + 4) + 8;
     offset += 0x10;
-    p = (q = header + offset) + 4;
-    if (ReadF32LE(p) != 0x73646976) { /* vids */
+    data = (size = header + offset) + 4;
+    if (ReadF32LE(data) != 0x73646976) { /* vids */
         return 0;
     }
-    videoHeader.type = ReadF32LE(p);
-    videoHeader.handler = ReadF32LE(p + 4);
-    videoHeader.flags = ReadF32LE(p + 8);
-    videoHeader._0C = ReadF32LE(p + 0xC);
-    videoHeader._10 = ReadU16LE(p + 0x10);
-    videoHeader._12 = ReadU16LE(p + 0x12);
-    videoHeader.scale = ReadF32LE(p + 0x14);
-    videoHeader.rate = ReadF32LE(p + 0x18);
-    videoHeader.start = ReadF32LE(p + 0x1C);
-    videoHeader.length = ReadF32LE(p + 0x20);
-    videoHeader.bufferSize = ReadF32LE(p + 0x24);
-    videoHeader.quality = ReadF32LE(p + 0x28);
-    videoHeader.sampleSize = ReadF32LE(p + 0x2C);
-    videoHeader._30 = ReadF32LE(p + 0x30);
-    offset += ReadF32LE(q);
+    videoHeader.type = ReadF32LE(data);
+    videoHeader.handler = ReadF32LE(data + 4);
+    videoHeader.flags = ReadF32LE(data + 8);
+    videoHeader._0C = ReadF32LE(data + 0xC);
+    videoHeader._10 = ReadU16LE(data + 0x10);
+    videoHeader._12 = ReadU16LE(data + 0x12);
+    videoHeader.scale = ReadF32LE(data + 0x14);
+    videoHeader.rate = ReadF32LE(data + 0x18);
+    videoHeader.start = ReadF32LE(data + 0x1C);
+    videoHeader.length = ReadF32LE(data + 0x20);
+    videoHeader.bufferSize = ReadF32LE(data + 0x24);
+    videoHeader.quality = ReadF32LE(data + 0x28);
+    videoHeader.sampleSize = ReadF32LE(data + 0x2C);
+    videoHeader._30 = ReadF32LE(data + 0x30);
+    offset += ReadF32LE(size);
     if (ReadF32LE(header + offset + 4) != 0x66727473) { /* strf */
         return 0;
     }
-    q = header + (u32)offset + 0xC;
-    fileFormat.size = ReadF32LE(q);
-    fileFormat.width = ReadU32LE(q + 4);
-    fileFormat.height = ReadU32LE(q + 8);
-    fileFormat.planes = ReadU16LE(q + 0xC);
-    fileFormat.bitCount = ReadU16LE(q + 0xE);
-    fileFormat.compression = ReadF32LE(q + 0x10);
-    fileFormat.sizeImage = ReadF32LE(q + 0x14);
-    fileFormat.xPelsPerMeter = ReadU32LE(q + 0x18);
-    fileFormat.yPelsPerMeter = ReadU32LE(q + 0x1C);
-    fileFormat.clrUsed = ReadF32LE(q + 0x20);
-    fileFormat.clrImportant = ReadF32LE(q + 0x24);
-    fileFormat.redMask = ReadF32LE(q + 0x28);
-    fileFormat.greenMask = ReadF32LE(q + 0x2C);
-    fileFormat.blueMask = ReadF32LE(q + 0x30);
-    q = header + next;
-    if (ReadF32LE(q) == 0x5453494C && ReadF32LE(q + 0x14) == 0x73647561) { /* LIST, auds */
-        q = (u8*)((u32)q + 0x14);
+    format = header + (offset + 0xC);
+    fileFormat.size = ReadF32LE(format);
+    fileFormat.width = ReadU32LE(format + 4);
+    fileFormat.height = ReadU32LE(format + 8);
+    fileFormat.planes = ReadU16LE(format + 0xC);
+    fileFormat.bitCount = ReadU16LE(format + 0xE);
+    fileFormat.compression = ReadF32LE(format + 0x10);
+    fileFormat.sizeImage = ReadF32LE(format + 0x14);
+    fileFormat.xPelsPerMeter = ReadU32LE(format + 0x18);
+    fileFormat.yPelsPerMeter = ReadU32LE(format + 0x1C);
+    fileFormat.clrUsed = ReadF32LE(format + 0x20);
+    fileFormat.clrImportant = ReadF32LE(format + 0x24);
+    fileFormat.redMask = ReadF32LE(format + 0x28);
+    fileFormat.greenMask = ReadF32LE(format + 0x2C);
+    fileFormat.blueMask = ReadF32LE(format + 0x30);
+    list = header + next;
+    if (ReadF32LE(list) == 0x5453494C && ReadF32LE(list + 0x14) == 0x73647561) { /* LIST, auds */
+        sound = list + 0x14;
         hasAudio = 1;
-        audioHeader.type = ReadF32LE(q);
-        audioHeader.handler = ReadF32LE(q + 4);
-        audioHeader.flags = ReadF32LE(q + 8);
-        audioHeader._0C = ReadF32LE(q + 0xC);
-        audioHeader._10 = ReadU16LE(q + 0x10);
-        audioHeader._12 = ReadU16LE(q + 0x12);
-        audioHeader.scale = ReadF32LE(q + 0x14);
-        audioHeader.rate = ReadF32LE(q + 0x18);
-        audioHeader.start = ReadF32LE(q + 0x1C);
-        audioHeader.length = ReadF32LE(q + 0x20);
-        audioHeader.bufferSize = ReadF32LE(q + 0x24);
-        audioHeader.quality = ReadF32LE(q + 0x28);
-        audioHeader.sampleSize = ReadF32LE(q + 0x2C);
-        audioHeader._30 = ReadF32LE(q + 0x30);
+        audioHeader.type = ReadF32LE(sound);
+        audioHeader.handler = ReadF32LE(sound + 4);
+        audioHeader.flags = ReadF32LE(sound + 8);
+        audioHeader._0C = ReadF32LE(sound + 0xC);
+        audioHeader._10 = ReadU16LE(sound + 0x10);
+        audioHeader._12 = ReadU16LE(sound + 0x12);
+        audioHeader.scale = ReadF32LE(sound + 0x14);
+        audioHeader.rate = ReadF32LE(sound + 0x18);
+        audioHeader.start = ReadF32LE(sound + 0x1C);
+        audioHeader.length = ReadF32LE(sound + 0x20);
+        audioHeader.bufferSize = ReadF32LE(sound + 0x24);
+        audioHeader.quality = ReadF32LE(sound + 0x28);
+        audioHeader.sampleSize = ReadF32LE(sound + 0x2C);
+        audioHeader._30 = ReadF32LE(sound + 0x30);
     }
     return 1;
 }
