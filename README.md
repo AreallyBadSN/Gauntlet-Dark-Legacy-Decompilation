@@ -14,15 +14,15 @@ which did the groundwork and most of the matching. This fork carries on from the
 ## Progress
 
 <!-- progress:begin -->
-<img src=".github/assets/progress.svg" width="100%" alt="Progress: 2,797 of 2,990 functions match the original game. The numbers are in the table below.">
+<img src=".github/assets/progress.svg" width="100%" alt="Progress: 2,799 of 2,990 functions match the original game. The numbers are in the table below.">
 
 | | Start of this fork | Now |
 | --- | ---: | ---: |
-| Functions that match exactly | 2,681 of 2,990 | **2,797 of 2,990** |
-| Matching code, by size | 63.8% | **74.4%** |
-| Finished files, built from C/C++ | 213 of 403 | **235 of 403** |
-| Code in finished files | 30.8% | **43.6%** |
-| Matching data | 10.9% | **18.9%** |
+| Functions that match exactly | 2,681 of 2,990 | **2,799 of 2,990** |
+| Matching code, by size | 63.8% | **74.7%** |
+| Finished files, built from C/C++ | 213 of 399 | **236 of 399** |
+| Code in finished files | 30.8% | **44.2%** |
+| Matching data | 10.9% | **19.0%** |
 <!-- progress:end -->
 
 "Matches" means that the compiler produces the same instructions as in the original game. A file is
@@ -39,7 +39,7 @@ After a full build, `python tools/progress_card.py` updates the picture and the 
 | --- | --- |
 | Bosses | `boss.c`, `bosscam.c` |
 | Animation | `action.c`, `atree.c` |
-| Graphics and text | `auxanim.c`, `mb_font.c`, `mb_model.c`, `pb_error.c` |
+| Graphics and text | `auxanim.c`, `mb_font.c`, `mb_model.c`, `pb_error.c`, `pb_window.c` |
 | World and camera | `newcam.c`, `worldcol.c`, `btricol.c` |
 | Shop and menus | `shop.c`, `auxscreen.c`, `message.c` |
 | Sound and system | `dcs.c`, `fakelib.c`, `vsprintf.c`, `gamemain.c` |

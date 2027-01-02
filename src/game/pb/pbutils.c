@@ -1,4 +1,5 @@
 #include "types.h"
+#include "game/pbwindow.h"
 
 /* Midway "bulletproof" utilities (Xbox counterpart: PB_UTILS.OBJ - rand,
  * srand, pbRand, pbGetTime, pbSetTime, pbGetCPUTime, pbPulseTime; stricmp is
@@ -18,6 +19,7 @@ static long sTime;
 static long sCPUTime;
 static u32 sLoadBase;
 static u32 sSeed;
+u32 gDefaultUtils; /* made-up name, the Xbox struct is PBGLOBAL_UTILS */
 long sSeconds;
 
 int rand(void)
@@ -108,4 +110,21 @@ u32 pbPulseTime(void)
     }
     /* Non-measure path falls off the end: hands back whatever residue is in
      * r3 (matches retail's uninitialized return). */
+}
+
+/* 0x800C8294 */
+void pbResetUtils(void)
+{
+    PBWINGLOBALS* g = gWinGlobals;
+
+    if (g->utils != 0) {
+        return;
+    }
+    g->utils = &gDefaultUtils;
+}
+
+/* 0x800C82B0 */
+void pbInitUtils(void)
+{
+    gWinGlobals->utils = &gDefaultUtils;
 }

@@ -620,15 +620,19 @@ game/pb/pb_tree.cpp:
 game/pb/pbutils.c:
 	extab       start:0x80007D60 end:0x80007D80
 	extabindex  start:0x8000C460 end:0x8000C490
-	.text       start:0x800C8044 end:0x800C8294
+	.text       start:0x800C8044 end:0x800C82C0
 	.sdata      start:0x80343FB0 end:0x80343FB8
-	.sbss       start:0x80345138 end:0x80345154
+	.sbss       start:0x80345138 end:0x80345158
 
 game/pb/pb_window.c:
 	extab       start:0x80007D80 end:0x80007DC0
 	extabindex  start:0x8000C490 end:0x8000C4F0
-	.text       start:0x800C8294 end:0x800C9B08
+	.text       start:0x800C82C0 end:0x800C9B08
 	.rodata     start:0x80116B28 end:0x80116B70
+	.data       start:0x801284A8 end:0x80128508
+	.bss        start:0x802C93F8 end:0x802C9C08
+	.sdata      start:0x80343FB8 end:0x80343FC0
+	.sbss       start:0x80345158 end:0x80345168
 	.sdata2     start:0x80349018 end:0x80349088
 
 zlib/uncompr.c:

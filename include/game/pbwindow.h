@@ -99,34 +99,18 @@ typedef struct PBWINGLOBALS {
     /* 0x04 */ PBWINDOW* current;
     /* 0x08 */ void* framebuf;
     /* 0x0C */ void* unk0C;
-    /* 0x10 */ void* screen;
+    /* 0x10 */ struct PBSCREEN* screen;
     /* 0x14 */ void* unk14;
     /* 0x18 */ PBWINLIST* list;
-    /* 0x1C */ void* lights;
+    /* 0x1C */ struct PBLIGHTBLOCK* lights;
     /* 0x20 */ u8 unk20[0x24];
-    /* 0x44 */ void* unk44;
+    /* 0x44 */ void* utils; /* Xbox: PBGLOBAL_UTILS* utils_p */
 } PBWINGLOBALS;
-
-/* Cast view over gWindows (@0x802C93F8, size 0x700): the single window
- * followed by the static per-frame packet scratch (GIF/VU1 heritage). */
-typedef struct PBWINSTATIC {
-    /* 0x000 */ PBWINDOW win;
-    /* 0x3C0 */ u32 hdr0[4];         /* 0x802C97B8 */
-    /* 0x3D0 */ u32 hdr1[4];
-    /* 0x3E0 */ u32 quad0[40];       /* 0x802C97D8 */
-    /* 0x480 */ u32 quad1[40];       /* 0x802C9878 */
-    /* 0x520 */ u32 pkt[0x78];       /* 0x802C9918 default matrix packet */
-    /* 0x700 */ f32 lightInv[4][4];  /* 0x802C9AF8 */
-    /* 0x740 */ f32 lightRows[4][4]; /* 0x802C9B38 */
-    /* 0x780 */ PBWINLIST list;      /* gDefaultWinList */
-    /* 0x790 */ f32 camera[4][4];    /* gCameraMtx */
-    /* 0x7D0 */ f32 projD3D[4][4];
-} PBWINSTATIC;
 
 /* --- struct-owned globals (already named in config/GUNE5D/symbols.txt) --- */
 extern PBWINGLOBALS* gWinGlobals;   /* .sbss  0x80344FC0 (referenced by the
                                        Matching pb_global/pbutils TUs) */
-extern PBWINDOW gWindows[];         /* .bss   0x802C93F8 (PBWINSTATIC view) */
+extern PBWINDOW gWindows[];         /* .bss   0x802C93F8 */
 extern PBWINLIST gDefaultWinList;   /* .bss   0x802C9B78 */
 extern f32 gCameraMtx[4][4];        /* .bss   0x802C9B88 */
 extern PBWINDOW** gCurWindowMirror; /* .sdata 0x80343F10 */

@@ -49,9 +49,9 @@ PBGlobal* volatile gWinGlobals; /* pbg, points at lbl_802C5230 */
 
 extern void ErrorPrintf(const char* fmt, ...);
 extern void pbInitWindow(void);
-extern void pbSetDefaultWindow(void);
-extern void pbCloseWindow(void);
-extern void MBSetCurrentWindow(void);
+extern void pbInitUtils(void);
+extern void pbResetUtils(void);
+extern void pbResetWindow(void);
 
 /* pb sub-module bring-up / teardown entry points (other pb TUs) */
 extern void fn_800C0F04(void);
@@ -116,7 +116,7 @@ void pbCloseGlobal(void)
         fn_800C14F0();
         fn_800C31C4();
         fn_800C6960();
-        MBSetCurrentWindow();
+        pbResetWindow();
         fn_800C0F04();
         fn_800C698C();
         fn_800C69B8();
@@ -127,12 +127,12 @@ void pbCloseGlobal(void)
         fn_800C0F70();
         fn_800C33D0();
         fn_800C7948();
-        pbCloseWindow();
+        pbResetUtils();
         fn_800C14F0();
         fn_800C379C();
         fn_800C31C4();
         fn_800C6960();
-        MBSetCurrentWindow();
+        pbResetWindow();
         fn_800C0F04();
         fn_800C698C();
         fn_800C69B8();
@@ -141,7 +141,7 @@ void pbCloseGlobal(void)
         fn_800C0F70();
         fn_800C33D0();
         fn_800C7948();
-        pbCloseWindow();
+        pbResetUtils();
         lbl_80344FC4 = 1;
     }
 }
@@ -170,7 +170,7 @@ void pbInitGlobal(void)
     fn_800C0F90();
     fn_800C33EC();
     pbInitTexture();
-    pbSetDefaultWindow();
+    pbInitUtils();
     g->status = 0x3FFFF;
     if (g->status != 0x3FFFF) {
         ErrorPrintf("ERROR: pbInitGlobal did not init all modules: %08x\n", g->status);

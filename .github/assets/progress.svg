@@ -1,20 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 648" width="960" height="648" role="img" aria-label="2,797 of 2,990 functions match the original game" font-family="Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 648" width="960" height="648" role="img" aria-label="2,799 of 2,990 functions match the original game" font-family="Segoe UI,Helvetica,Arial,sans-serif">
 <rect x="1" y="1" width="958" height="646" rx="12" fill="#121715" stroke="#33413a"/>
-<text x="40" y="82" font-size="60" fill="#f0eee6" text-anchor="start" font-weight="700">2,797</text>
+<text x="40" y="82" font-size="60" fill="#f0eee6" text-anchor="start" font-weight="700">2,799</text>
 <text x="215" y="60" font-size="20" fill="#f0eee6" text-anchor="start" font-weight="400">of 2,990 functions match the original game exactly</text>
-<text x="215" y="84" font-size="16" fill="#aab8b0" text-anchor="start" font-weight="400">193 are left. 116 were added since this fork started.</text>
+<text x="215" y="84" font-size="16" fill="#aab8b0" text-anchor="start" font-weight="400">191 are left. 118 were added since this fork started.</text>
 <text x="40" y="138" font-size="15" fill="#f0eee6" text-anchor="start" font-weight="400">Functions</text>
-<rect x="225" y="124" width="600" height="18" rx="4" fill="#2a3430"/><rect x="225" y="124" width="538.0" height="18" rx="4" fill="#1f8a53"/><rect x="765.0" y="124" width="21.3" height="18" rx="4" fill="#62e39a"/>
-<text x="920" y="139" font-size="17" fill="#f0eee6" text-anchor="end" font-weight="600">93.5%</text>
+<rect x="225" y="124" width="600" height="18" rx="4" fill="#2a3430"/><rect x="225" y="124" width="538.0" height="18" rx="4" fill="#1f8a53"/><rect x="765.0" y="124" width="21.7" height="18" rx="4" fill="#62e39a"/>
+<text x="920" y="139" font-size="17" fill="#f0eee6" text-anchor="end" font-weight="600">93.6%</text>
 <text x="40" y="176" font-size="15" fill="#f0eee6" text-anchor="start" font-weight="400">Code, by size</text>
-<rect x="225" y="162" width="600" height="18" rx="4" fill="#2a3430"/><rect x="225" y="162" width="382.6" height="18" rx="4" fill="#1f8a53"/><rect x="609.6" y="162" width="61.8" height="18" rx="4" fill="#62e39a"/>
-<text x="920" y="177" font-size="17" fill="#f0eee6" text-anchor="end" font-weight="600">74.4%</text>
+<rect x="225" y="162" width="600" height="18" rx="4" fill="#2a3430"/><rect x="225" y="162" width="382.6" height="18" rx="4" fill="#1f8a53"/><rect x="609.6" y="162" width="63.8" height="18" rx="4" fill="#62e39a"/>
+<text x="920" y="177" font-size="17" fill="#f0eee6" text-anchor="end" font-weight="600">74.7%</text>
 <text x="40" y="214" font-size="15" fill="#f0eee6" text-anchor="start" font-weight="400">Code in finished files</text>
-<rect x="225" y="200" width="600" height="18" rx="4" fill="#2a3430"/><rect x="225" y="200" width="184.9" height="18" rx="4" fill="#1f8a53"/><rect x="411.9" y="200" width="74.9" height="18" rx="4" fill="#62e39a"/>
-<text x="920" y="215" font-size="17" fill="#f0eee6" text-anchor="end" font-weight="600">43.6%</text>
+<rect x="225" y="200" width="600" height="18" rx="4" fill="#2a3430"/><rect x="225" y="200" width="184.9" height="18" rx="4" fill="#1f8a53"/><rect x="411.9" y="200" width="78.4" height="18" rx="4" fill="#62e39a"/>
+<text x="920" y="215" font-size="17" fill="#f0eee6" text-anchor="end" font-weight="600">44.2%</text>
 <text x="40" y="252" font-size="15" fill="#f0eee6" text-anchor="start" font-weight="400">Data</text>
-<rect x="225" y="238" width="600" height="18" rx="4" fill="#2a3430"/><rect x="225" y="238" width="65.6" height="18" rx="4" fill="#1f8a53"/><rect x="292.6" y="238" width="45.8" height="18" rx="4" fill="#62e39a"/>
-<text x="920" y="253" font-size="17" fill="#f0eee6" text-anchor="end" font-weight="600">18.9%</text>
+<rect x="225" y="238" width="600" height="18" rx="4" fill="#2a3430"/><rect x="225" y="238" width="65.6" height="18" rx="4" fill="#1f8a53"/><rect x="292.6" y="238" width="46.3" height="18" rx="4" fill="#62e39a"/>
+<text x="920" y="253" font-size="17" fill="#f0eee6" text-anchor="end" font-weight="600">19.0%</text>
 <rect x="225" y="276" width="12" height="12" rx="3" fill="#1f8a53"/>
 <text x="244" y="287" font-size="13" fill="#aab8b0" text-anchor="start" font-weight="400">when this fork started, December 28, 2026</text>
 <rect x="525" y="276" width="12" height="12" rx="3" fill="#62e39a"/>
@@ -53,8 +53,8 @@
 <rect x="615" y="366" width="220" height="14" rx="4" fill="#2a3430"/><rect x="615" y="366" width="206.1" height="14" rx="4" fill="#b98f3f"/>
 <text x="920" y="378" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">208 / 222</text>
 <text x="500" y="408" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">Drawing (pb)</text>
-<rect x="615" y="396" width="220" height="14" rx="4" fill="#2a3430"/><rect x="615" y="396" width="202.8" height="14" rx="4" fill="#b98f3f"/>
-<text x="920" y="408" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">130 / 141</text>
+<rect x="615" y="396" width="220" height="14" rx="4" fill="#2a3430"/><rect x="615" y="396" width="206.0" height="14" rx="4" fill="#b98f3f"/>
+<text x="920" y="408" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">132 / 141</text>
 <text x="500" y="438" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">System</text>
 <rect x="615" y="426" width="220" height="14" rx="4" fill="#2a3430"/><rect x="615" y="426" width="199.0" height="14" rx="4" fill="#b98f3f"/>
 <text x="920" y="438" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">114 / 126</text>
