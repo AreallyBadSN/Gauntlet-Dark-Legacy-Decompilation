@@ -721,12 +721,59 @@ game/g3d/g3dpad.c:
 	.text       start:0x800D7CFC end:0x800D860C
 	.sdata2     start:0x80349350 end:0x80349390
 
+game/movie/vqdecode.cpp:
+	extab       start:0x800081B8 end:0x80008250
+	extabindex  start:0x8000CAE4 end:0x8000CB68
+	.text       start:0x800D860C end:0x800D9A14
+
+game/movie/movieringbuffer.cpp:
+	extab       start:0x80008250 end:0x800082D0
+	extabindex  start:0x8000CB68 end:0x8000CB98
+	.text       start:0x800D9A14 end:0x800D9DBC
+
+game/movie/movielz.cpp:
+	extab       start:0x800082D0 end:0x800082E0
+	extabindex  start:0x8000CB98 end:0x8000CBB0
+	.text       start:0x800D9DBC end:0x800D9F20
+
 game/movie/movieplayer.cpp:
-	extab       start:0x800081B8 end:0x80008560
-	extabindex  start:0x8000CAE4 end:0x8000CCB8
-	.text       start:0x800D860C end:0x800DC180
+	extab       start:0x800082E0 end:0x80008420
+	extabindex  start:0x8000CBB0 end:0x8000CC34
+	.text       start:0x800D9F20 end:0x800DB29C
 	.rodata     start:0x80117528 end:0x80117694
-	.sdata2     start:0x803493A8 end:0x803493B8
+	.data       start:0x80129680 end:0x801296C0
+	.bss        start:0x80321308 end:0x80321340
+	.sdata      start:0x80344000 end:0x80344010
+	.sbss       start:0x803452A8 end:0x803452B8
+	.sdata2     start:0x80349390 end:0x803493C0
+
+game/movie/moviechunkstream.cpp:
+	extab       start:0x80008420 end:0x800084C0
+	extabindex  start:0x8000CC34 end:0x8000CC88
+	.text       start:0x800DB29C end:0x800DBCCC
+
+game/movie/vqcodec.cpp:
+	extab       start:0x800084C0 end:0x80008510
+	extabindex  start:0x8000CC88 end:0x8000CCA0
+	.text       start:0x800DBCCC end:0x800DBE98
+	.data       start:0x801296C0 end:0x801296F0
+	.bss        start:0x80321340 end:0x80321440
+	.sdata      start:0x80344010 end:0x80344020
+	.sbss       start:0x803452B8 end:0x803452C0
+	.sdata2     start:0x803493C0 end:0x803493D0
+
+game/movie/codec.cpp:
+	extab       start:0x80008510 end:0x80008560
+	extabindex  start:0x8000CCA0 end:0x8000CCB8
+	.text       start:0x800DBE98 end:0x800DC100
+	.data       start:0x801296F0 end:0x80129710
+	.bss        start:0x80321440 end:0x80321760
+	.sdata      start:0x80344020 end:0x80344030
+	.sbss       start:0x803452C0 end:0x803452C8
+	.sdata2     start:0x803493D0 end:0x803493F8
+
+game/movie/movieendian.c:
+	.text       start:0x800DC100 end:0x800DC180
 
 game/sys/cardutil.c:
 	extab       start:0x80008560 end:0x800085F0

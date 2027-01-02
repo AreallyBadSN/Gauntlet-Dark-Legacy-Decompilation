@@ -305,6 +305,9 @@ cflags_demo = [
     "-str reuse,readonly",
 ]
 
+# Movie player (C++): deferred inlining with reversed definition order, and RTTI.
+cflags_movie = cflags_demo + ["-inline auto,deferred", "-RTTI on"]
+
 # Enemy's recovered logic10_attacking -> get_face_ang chain is expanded at
 # both retail call sites. Default auto leaves two calls (32 missing words);
 # level=2 restores those expansions without changing the other 89 bodies.
@@ -511,10 +514,16 @@ config.libs = [
             Object(Matching, "game/audio/mempool.c", cflags=cflags_demo),
             Object(NonMatching, "game/audio/adstream.c", cflags=cflags_demo),
             Object(Matching, "game/g3d/g3dpad.c", cflags=cflags_demo),
-            # Only functions marked inline are expanded, see the note in the file.
-            Object(NonMatching, "game/movie/movieplayer.cpp",
-                   cflags=["-inline noauto" if flag == "-inline auto" else flag
-                           for flag in cflags_demo]),
+            # The movie player: one class per file, see src/game/movie/movie.h.
+            Object(NonMatching, "game/movie/vqdecode.cpp", cflags=cflags_movie),
+            Object(Matching, "game/movie/movieringbuffer.cpp", cflags=cflags_movie),
+            Object(Matching, "game/movie/movielz.cpp", cflags=cflags_movie),
+            Object(NonMatching, "game/movie/movieplayer.cpp", cflags=cflags_movie),
+            # MovieChunkStream::Init returns a comparison as an integer, so bool is off.
+            Object(NonMatching, "game/movie/moviechunkstream.cpp", cflags=cflags_movie + ["-bool off"]),
+            Object(Matching, "game/movie/vqcodec.cpp", cflags=cflags_movie),
+            Object(Matching, "game/movie/codec.cpp", cflags=cflags_movie),
+            Object(Matching, "game/movie/movieendian.c", cflags=cflags_demo),
             Object(NonMatching, "game/pb/pb_window.c", cflags=cflags_demo),
             Object(Matching, "game/g3d/g3dMath3D.cpp", cflags=cflags_demo),
             Object(Matching, "game/ps2/fakelib.c", cflags=cflags_demo),
