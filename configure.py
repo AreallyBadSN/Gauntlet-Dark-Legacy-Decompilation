@@ -520,7 +520,7 @@ config.libs = [
             Object(Matching, "game/movie/movielz.cpp", cflags=cflags_movie),
             Object(NonMatching, "game/movie/movieplayer.cpp", cflags=cflags_movie),
             # MovieChunkStream::Init returns a comparison as an integer, so bool is off.
-            Object(NonMatching, "game/movie/moviechunkstream.cpp", cflags=cflags_movie + ["-bool off"]),
+            Object(Matching, "game/movie/moviechunkstream.cpp", cflags=cflags_movie + ["-bool off"]),
             Object(Matching, "game/movie/vqcodec.cpp", cflags=cflags_movie),
             Object(Matching, "game/movie/codec.cpp", cflags=cflags_movie),
             Object(Matching, "game/movie/movieendian.c", cflags=cflags_demo),

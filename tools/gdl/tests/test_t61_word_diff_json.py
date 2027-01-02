@@ -93,13 +93,14 @@ class Totals(unittest.TestCase):
         self.assertEqual(wd.unit_totals([])["functions"], 0)
 
 
-UNIT = "game/movie/movieplayer"
-BUILT = (ROOT / "build/GUNE5D/obj/game/movie/movieplayer.o").is_file()
+UNIT = "game/world/items"
+BUILT = (ROOT / "build/GUNE5D/obj/game/world/items.o").is_file()
 
 
 @unittest.skipUnless(BUILT, "needs the split target objects")
 class LiveJson(unittest.TestCase):
-    """movieplayer is the unit that HAS a count-asymmetric row."""
+    """items is a unit that HAS count-asymmetric rows (movieplayer has none
+    left)."""
 
     @classmethod
     def setUpClass(cls):
@@ -114,7 +115,7 @@ class LiveJson(unittest.TestCase):
 
     def test_the_count_asymmetric_row_is_flagged_and_still_null(self):
         rows = [r for r in self.data["rows"] if r["count_asymmetric"]]
-        self.assertTrue(rows, "movieplayer must still carry one")
+        self.assertTrue(rows, "items must still carry one")
         for row in rows:
             self.assertIsNone(row["differing_words"])
             self.assertEqual(row["verdict"], "COUNT-ASYMMETRIC")

@@ -14,14 +14,14 @@ which did the groundwork and most of the matching. This fork carries on from the
 ## Progress
 
 <!-- progress:begin -->
-<img src=".github/assets/progress.svg" width="100%" alt="Progress: 2,803 of 2,990 functions match the original game. The numbers are in the table below.">
+<img src=".github/assets/progress.svg" width="100%" alt="Progress: 2,805 of 2,990 functions match the original game. The numbers are in the table below.">
 
 | | Start of this fork | Now |
 | --- | ---: | ---: |
-| Functions that match exactly | 2,681 of 2,990 | **2,803 of 2,990** |
-| Matching code, by size | 63.8% | **75.0%** |
-| Finished files, built from C/C++ | 213 of 399 | **236 of 399** |
-| Code in finished files | 30.8% | **44.2%** |
+| Functions that match exactly | 2,681 of 2,990 | **2,805 of 2,990** |
+| Matching code, by size | 63.8% | **75.2%** |
+| Finished files, built from C/C++ | 213 of 399 | **237 of 399** |
+| Code in finished files | 30.8% | **44.5%** |
 | Matching data | 10.9% | **19.0%** |
 <!-- progress:end -->
 

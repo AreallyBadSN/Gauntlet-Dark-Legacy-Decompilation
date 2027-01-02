@@ -127,8 +127,9 @@ class LiveDecode(unittest.TestCase):
             self.assertIn("relocations", record)
             self.assertIsInstance(record["relocations"], list)
 
-    def test_movieplayer_decodes_and_its_EH_difference_is_now_visible(self):
-        """The payload relocations are all there; PlayVQMovie's ranges still differ."""
+    def test_movieplayer_decodes_and_its_EH_is_equal_now(self):
+        """The payload relocations are all there, and since PlayVQMovie is
+        exact its ranges are right too."""
         target, ours = self.records(MOVIE), self.records(MOVIE_OURS)
         target_relocs = {n: r["relocations"] for n, r in target.items()
                          if r["relocations"]}
@@ -147,9 +148,9 @@ class LiveDecode(unittest.TestCase):
                    for _o, _k, name, _a in rows),
             ["__dl__FPv", "__dla__FPv", "__dt__15MoviePlayerBaseFv",
              "__dt__16MovieChunkStreamFv"])
-        self.assertTrue(
+        self.assertFalse(
             em.compare_exception_records(target, ours)["changed"],
-            "our movieplayer EH is not equal to the target's")
+            "our movieplayer EH is equal to the target's")
 
 
 class UnmodelledFormsStillRefuse(unittest.TestCase):

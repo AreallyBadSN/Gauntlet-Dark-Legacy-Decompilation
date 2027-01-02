@@ -175,13 +175,7 @@ public:
     MovieChunkStream();
     ~MovieChunkStream();
     void Free();
-    u8* At(u32 offset) { return buffer + offset; }
-    u32 TagAt(u32 offset) {
-        if (offset >= bufferSize) {
-            return ReadF32LE(buffer);
-        }
-        return ReadF32LE(At(offset));
-    }
+    u8* ChunkData(MovieChunkNode* node, u32 offset) { return buffer + node->dataOffset + offset; }
     MovieChunkNode* LastNode() {
         MovieChunkNode* node = activeNode;
 

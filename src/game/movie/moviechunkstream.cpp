@@ -104,14 +104,13 @@ void MovieChunkStream::Open(s32 fd, u32 offset) {
 }
 
 /* Take in what was read last time, cut it into chunks and read the next part.
- * Open: a few registers. `length` is in memory in the original, so something
- * took its address; `wanted` is our guess at that. */
+ * `length` is in memory in the original, so something took its address;
+ * `wanted` is our guess at that. */
 void MovieChunkStream::Read(s32 fd, u32 length) {
     u32 available;
     u32 chunkOffset;
     u32 chunkSize;
     u32 chunkEnd;
-    u32 pos;
     u32 offset;
     u32 tag;
     u8* chunk;
@@ -130,7 +129,7 @@ void MovieChunkStream::Read(s32 fd, u32 length) {
         for (;;) {
             node = LastNode();
             chunkOffset = node->dataOffset;
-            chunkEnd = chunkOffset + node->totalSize;
+            chunkEnd = node->End();
             if (chunkEnd >= bufferSize - 0x800) {
                 available = writePos - chunkOffset;
                 if (available != 0) {
@@ -159,7 +158,7 @@ void MovieChunkStream::Read(s32 fd, u32 length) {
             node->audioSize = 0;
             offset = 0;
             do {
-                chunk = At(node->dataOffset + offset);
+                chunk = ChunkData(node, offset);
                 tag = ReadF32LE(chunk);
                 chunkSize = ReadF32LE(chunk + 4);
                 if (tag == 0x5453494c) { /* LIST */
@@ -192,11 +191,14 @@ void MovieChunkStream::Read(s32 fd, u32 length) {
             if (filePos == fileSize || videoFrameCount == videoFrameLimit) {
                 break;
             }
-            pos = node->End();
-            if (pos + 8 > writePos) {
+            if (node->End() + 8 > writePos) {
                 break;
             }
-            tag = TagAt(pos);
+            if (node->End() >= bufferSize) {
+                tag = ReadF32LE(buffer);
+            } else {
+                tag = ReadF32LE(buffer + node->dataOffset + node->totalSize);
+            }
             switch (tag) {
             case 0x62643030:
             case 0x63643030:
@@ -212,7 +214,7 @@ void MovieChunkStream::Read(s32 fd, u32 length) {
             if (node->End() + 4 >= bufferSize) {
                 chunkSize = ReadF32LE(buffer);
             } else {
-                chunkSize = ReadF32LE(buffer + (node->dataOffset + node->totalSize) + 4);
+                chunkSize = ReadF32LE(buffer + node->dataOffset + node->totalSize + 4);
             }
             chunkSize += chunkSize & 1;
             node->next = freeListHead;

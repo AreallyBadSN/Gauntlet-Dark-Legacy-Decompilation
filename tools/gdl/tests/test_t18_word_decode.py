@@ -189,8 +189,8 @@ class LiveReproduction(unittest.TestCase):
 
     The record's own function, bosscam LimitCamVal2 (29 words: 23
     REGFIELD-ONLY, 5 OPCODE, 1 BRANCH), is byte-exact now, which expires the
-    denial. dcsBankLoad took its place and matches now too. PlayVQMovie is the
-    example now, because five classes occur in it. Pick another function, with
+    denial. dcsBankLoad and PlayVQMovie took its place and match now too.
+    update_class_attr is the example now, because five classes occur in it. Pick another function, with
     measured numbers, when that one matches too.
     """
 
@@ -203,23 +203,23 @@ class LiveReproduction(unittest.TestCase):
         self.assertEqual(len(ours), 88 * 4)
         self.assertEqual(ours, tgt)
 
-    def test_playvqmovie_decodes_into_five_classes(self):
+    def test_update_class_attr_decodes_into_five_classes(self):
         try:
-            _kind, ours, tgt = w.word_streams("game/movie/movieplayer",
-                                              "PlayVQMovie")
+            _kind, ours, tgt = w.word_streams("game/ui/select",
+                                              "update_class_attr")
         except SystemExit:
-            self.skipTest("game/movie/movieplayer objects not built")
+            self.skipTest("game/ui/select objects not built")
         rows = [(o, w.wf._u32(ours, o), w.wf._u32(tgt, o))
                 for o in range(0, len(ours), 4)
                 if w.wf._u32(ours, o) != w.wf._u32(tgt, o)]
-        self.assertEqual(len(rows), 75)
-        self.assertEqual(w.mnemonic_divergence(ours, tgt), 40)
+        self.assertEqual(len(rows), 147)
+        self.assertEqual(w.mnemonic_divergence(ours, tgt), 86)
         counts = w.decode_counts(
-            rows, w.reloc_types_by_index("game/movie/movieplayer",
-                                         "PlayVQMovie", len(tgt) // 4))
+            rows, w.reloc_types_by_index("game/ui/select",
+                                         "update_class_attr", len(tgt) // 4))
         self.assertEqual({k: v for k, v in counts.items() if v},
-                         {"REGFIELD-ONLY": 18, "RA-ZERO": 2, "IMMEDIATE": 10,
-                          "BRANCH": 5, "OPCODE": 40})
+                         {"REGFIELD-ONLY": 50, "RA-ZERO": 1, "IMMEDIATE": 7,
+                          "BRANCH": 3, "OPCODE": 86})
 
 
 if __name__ == "__main__":

@@ -481,12 +481,12 @@ static inline void SetDrawState() {
 }
 
 /* Play one movie. A button ends it.
- * Open: the original has 40 more bytes of locals, and a few registers. */
+ * Not proven: `unused`. The original has 40 bytes of locals there that no
+ * instruction touches. */
 extern "C" void PlayVQMovie(const char* name) {
     u8* texture;
     s32 height;
-    s32 paddedHeight;
-    s32 scan;
+    s32 size;
     s32 oneBits;
     s32 shifts;
     s32 textureBytes;
@@ -497,6 +497,7 @@ extern "C" void PlayVQMovie(const char* name) {
     f32 texV;
     f32 elapsed;
     PADStatus* pads;
+    u32 unused[10];
     PADStatus previousPads[4];
 
     sPlayer = new MoviePlayer[1];
@@ -509,25 +510,25 @@ extern "C" void PlayVQMovie(const char* name) {
         return;
     }
 
-    height = sPlayer->fileFormat.height;
-
     /* Textures need a power of two. */
-    for (oneBits = 0, shifts = 0, scan = height; scan != 0; scan >>= 1) {
+    size = sPlayer->fileFormat.height;
+    height = size;
+    for (oneBits = 0, shifts = 0; size != 0; size >>= 1) {
         shifts++;
-        if (scan & 1) {
+        if (size & 1) {
             oneBits++;
         }
     }
-    paddedHeight = height;
+    size = height;
     if (oneBits > 1) {
-        paddedHeight = 1 << shifts;
+        size = 1 << shifts;
     }
 
-    texV = (f32)height / (f32)paddedHeight;
-    textureBytes = sPlayer->fileFormat.width * paddedHeight * 2;
+    texV = (f32)height / (f32)size;
+    textureBytes = sPlayer->fileFormat.width * size * 2;
     texture = new u8[textureBytes];
     memset(texture, 0, textureBytes);
-    GXInitTexObj(&sTexture, texture, sPlayer->fileFormat.width, paddedHeight,
+    GXInitTexObj(&sTexture, texture, sPlayer->fileFormat.width, size,
                  MOVIE_GX_TF_RGB565, MOVIE_GX_CLAMP, MOVIE_GX_CLAMP, 0);
     SetDrawState();
 
