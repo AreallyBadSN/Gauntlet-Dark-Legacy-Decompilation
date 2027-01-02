@@ -21,9 +21,9 @@
  * DoPlayerAction's GC-only dbgTextPrintfCol debug block; the action-name
  * pointer table lbl_80126C68 it prints from is owned by an earlier TU.
  *
- * Status: NonMatching. Four functions are native-exact, including the enemy
- * dispatcher. The player dispatcher retains native instruction differences;
- * the configured build still links the extracted fallback object for this TU.
+ * All five functions match and the file is linked from C.  It is built with
+ * deferred inlining, which emits the functions in reverse, so they stand here
+ * in the Xbox order.
  */
 #include "types.h"
 #include "game/enemy.h"
@@ -57,13 +57,12 @@ s32 StartEnemyAtkFX(void* a, s32 b);
 void MBTreeSetFlags(void* obj, u32 flags, s32 recurse);
 void MBTreeClearFlags(void* obj, u32 flags, s32 recurse);
 
-extern u32 sFlags;      /* 0x803445CC anim debug flags */
-extern u64 gControllerButtons; /* 0x803445C8 config-word pair */
+extern u64 gControllerButtons; /* 0x803445C8 config-word pair, low word = debug flags */
 extern level_data* gCurLevel;   /* game/leveldata.h; 0x8034483C */
 extern char* lbl_80126C68[]; /* action-name table (owned by an earlier TU) */
 
 enemy_action_type DoEnemyAction(Enemy* enemy);
-void DoPlayerAction(void* player);
+void DoPlayerAction(Player* pl);
 s32 PlayerAttackType(s32 seq);
 void InitActions(atree* tree, ACTIONANIM* defs, char** names);
 void RequestEnemyAction(Enemy* e, s32 action);
@@ -76,473 +75,135 @@ s32 e_actpri[33] = {
     300, 300, 300, 300, 300, 150, 400, 450, 460, 900, 999,
 };
 
-/* 0x800AB8E0  enemy action dispatcher: switch on the current action, pick the
- * next action id, substitute fallbacks when the sequence table has no entry,
- * step the atree via AnimateATree, then run the SFX attach/detach side
- * effects and the 0x18..0x1A walk-cycle timer. */
-enemy_action_type DoEnemyAction(Enemy* en)
+/* 0x800ADDBC  request a new enemy action: refused while an interrupt-locked
+ * action band (12..20, 24..26) still has time on its timer, or when the
+ * already-requested action's priority is not lower than the new request's.
+ * This reads/writes daction at +0xD0, not the active action at +0xCC. */
+void RequestEnemyAction(Enemy* e, s32 action)
 {
-    /* Playback state belongs to the same tree instance passed to AnimateATree. */
-    atree* node = &en->atree;
-    animinfo* e70 = &node->animinfo;
-    ACTIONANIM* defs = en->actionlist;
-    s32 next = en->daction;   /* +0xD0 requested action */
-    s32 act;
-    s32 cur;
-    s32 mode = 2;
-    s32 interruptible = 1;
-    s32 sw;
+    if (action >= E_ATTACK && action <= E_ATTACK5 && e->idle_secs > 0.0f) {
+        return;
+    }
+    if (action >= E_THROW && action <= E_THROW_FINISH && e->idle_secs > 0.0f) {
+        return;
+    }
+    if (e_actpri[e->daction] >= e_actpri[action]) {
+        return;
+    }
+    e->daction = action;
+}
+
+/* 0x800ADD24  resolve a NULL-terminated action-name list against an atree:
+ * defs[i] = { AtreeFindSeq(atree, names[i]), frame count } (-1/0 when the
+ * atree is missing or the sequence is not found). */
+void InitActions(atree* tree, ACTIONANIM* defs, char** names)
+{
+    s32 i;
     s32 seq;
-    s32 result;
-    s32 type;
 
-    cur = en->action;        /* +0xCC current action */
-    act = next;
-    if (act >= E_HIT_REACT1) {
-        sw = E_READY;
-    } else {
-        sw = cur;
+    for (i = 0; names[i] != 0; i++) {
+        if (tree != 0) {
+            seq = AtreeFindSeq(tree, names[i]);
+        } else {
+            seq = -1;
+        }
+        defs[i].animidx = seq;
+        if (seq >= 0) {
+            defs[i].nframes = tree->animinfo.seqheader[seq].numframes;
+        } else {
+            defs[i].nframes = 0;
+        }
     }
-    switch (sw) {
-    case E_START:
-        type = en->type;
-        mode = 0;
-        interruptible = 0;
-        if (type == E_TROLL || type == E_GRUNT || type == E_LIZARDMAN || type == E_SORCERER) {
-            if (defs[E_WALK].animidx >= 0) {
-                act = E_WALK;
-            } else {
-                act = E_RUN;
-            }
-        }
-        break;
-    case E_READY:
-        if (en->type == E_GOLEM) {
-            if (next >= E_HIT_REACT1) {
-                mode = 2;
-            } else {
-                mode = 0;
-            }
-            interruptible = 0;
-        }
-        if (en->type == E_GARM2) {
-            mode = 2;
-        } else if (next == E_WALK && defs[E_READYTOWALK].animidx >= 0) {
-            act = E_READYTOWALK;
-            mode = 0;
-        } else if (next == E_RUN && defs[E_READYTORUN].animidx >= 0) {
-            act = E_READYTORUN;
-            mode = 0;
-        } else if (next == E_ATTACK || next == E_ATTACK2 || next == E_ATTACK_PWR) {
-            mode = 0;
-        }
-        break;
-    case E_READYTORUN:
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        } else {
-            mode = 0;
-            interruptible = 0;
-            if (defs[E_RUN].animidx >= 0) {
-                act = E_RUN;
-            } else {
-                act = E_WALK;
-            }
-        }
-        break;
-    case E_READYTOWALK:
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        } else {
-            mode = 0;
-            interruptible = 0;
-            if (defs[E_WALK].animidx >= 0) {
-                act = E_WALK;
-            } else {
-                act = E_RUN;
-            }
-        }
-        break;
-    case E_WALKTOREADY:
-    case E_RUNTOREADY:
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        } else {
-            mode = 0;
-            interruptible = 0;
-            act = E_READY;
-        }
-        break;
-    case E_WALK:
-    case E_FLY:
-    case E_HOVER:
-    case E_LANDING:
-        if (en->type == E_GOLEM && next == E_READY) {
-            mode = 0;
-            interruptible = 0;
-            act = E_READY;
-        }
-        if (next == E_READY) {
-            if (defs[E_WALKTOREADY].animidx >= 0) {
-                act = E_WALKTOREADY;
-            }
-            mode = 0;
-        }
-        break;
-    case E_RUN:
-        if (next == E_READY && defs[E_RUNTOREADY].animidx >= 0) {
-            act = E_RUNTOREADY;
-            mode = 0;
-        }
-        break;
-    case E_HIT_REACT1:
-        mode = 0;
-        interruptible = 0;
-        break;
-    case E_HIT_REACT2:
-        mode = 0;
-        interruptible = 0;
-        if (defs[E_GETUP].animidx >= 0) {
-            act = E_GETUP;
-        }
-        break;
-    case E_HIT_REACT3:
-        mode = 0;
-        interruptible = 0;
-        break;
-    case E_DYING:
-        mode = 0;
-        interruptible = 0;
-        break;
-    case E_GETUP:
-        mode = 0;
-        interruptible = 0;
-        break;
-    case E_TAUNT:
-        mode = 0;
-        interruptible = 0;
-        break;
-    case E_ATTACK:
-        mode = 0;
-        interruptible = 0;
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        } else {
-            act = E_ATTACK_R;
-        }
-        break;
-    case E_ATTACK_R:
-        mode = 0;
-        interruptible = 0;
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        } else {
-            if (defs[E_ATTACK2].animidx >= 0) {
-                act = E_ATTACK2;
-            } else {
-                if (next == E_ATTACK) {
-                    act = E_ATTACK;
-                }
-            }
-        }
-        break;
-    case E_ATTACK2:
-        mode = 0;
-        interruptible = 0;
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        } else {
-            act = E_ATTACK2_R;
-        }
-        break;
-    case E_ATTACK2_R:
-        mode = 0;
-        interruptible = 0;
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        } else {
-            if (next == E_ATTACK) {
-                act = E_ATTACK;
-            }
-        }
-        break;
-    case E_ATTACK_PWR:
-        mode = 0;
-        interruptible = 0;
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        } else {
-            act = E_ATTACK_PWR_R;
-        }
-        break;
-    case E_ATTACK_PWR_R:
-        mode = 0;
-        interruptible = 0;
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        }
-        break;
-    case E_ATTACK4:
-        mode = 0;
-        interruptible = 0;
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        } else {
-            act = E_ATTACK4_R;
-        }
-        break;
-    case E_ATTACK4_R:
-        if (next == E_READY && en->coll_pnum >= 0) {
-            act = E_ATTACK;
-        }
-        break;
-    case E_ATTACK5:
-        mode = 0;
-        interruptible = 0;
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        } else {
-            act = E_ATTACK5_R;
-        }
-        break;
-    case E_ATTACK5_R:
-        if (next == E_READY && en->coll_pnum >= 0) {
-            act = E_ATTACK;
-        }
-        break;
-    case E_RUNATTACK:
-        mode = 0;
-        interruptible = 0;
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        } else {
-            if (next == E_RUNATTACK) {
-                act = E_RUNATTACK2;
-            }
-        }
-        break;
-    case E_RUNATTACK2:
-        mode = 0;
-        interruptible = 0;
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        } else {
-            if (next == E_RUNATTACK) {
-                act = E_RUNATTACK;
-            }
-        }
-        break;
-    case E_THROW:
-        if (defs[E_THROW].animidx < 0) {
-            act = E_THROW2;
-            cur = E_THROW2;
-        }
-        /* fallthrough */
-    case E_THROW2:
-        mode = 0;
-        interruptible = 0;
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        } else {
-            act = E_THROW_FINISH;
-        }
-        break;
-    case E_THROW_FINISH:
-        mode = 0;
-        interruptible = 0;
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        } else {
-            if (next == E_THROW) {
-                act = E_THROW2;
-            } else if (next == E_READY) {
-                act = E_THROWTOREADY;
-            }
-        }
-        break;
-    case E_THROWTOREADY:
-        mode = 0;
-        interruptible = 0;
-        act = E_READY;
-        if (next >= E_HIT_REACT1) {
-            mode = 2;
-        }
-        break;
-    case E_NACTIONS:
-        break;
-    }
+}
 
-    /* missing-sequence fallbacks */
-    switch (act) {
-    case E_ATTACK2:
-    case E_ATTACK_PWR:
-    case E_ATTACK4:
-    case E_ATTACK5:
-        if (defs[act].animidx < 0) {
-            act = E_ATTACK;
+/* 0x800ADBFC  classify an atree sequence index into a player attack type
+ * (1 = quick attacks, 2..12 = melee/turbo family bands, 0 = not an attack). */
+s32 PlayerAttackType(s32 seq)
+{
+    if (seq >= P_ATTACK_SLOW && seq < P_LAST_ATTACK) {
+        if (seq < P_ATTACK_QUICK) {
+            return 2;
         }
-        break;
-    case E_WALK:
-    case E_READYTORUN:
-        if (defs[act].animidx < 0) {
-            act = E_RUN;
+        if (seq < P_ATTACK_RIGHT) {
+            return 3;
         }
-        break;
-    case E_RUN:
-    case E_READYTOWALK:
-        if (defs[act].animidx < 0) {
-            act = E_WALK;
+        if (seq < P_ATTACK_360) {
+            return 4;
         }
-        break;
-    case E_WALKTOREADY:
-    case E_RUNTOREADY:
-    case E_THROWTOREADY:
-        if (defs[act].animidx < 0) {
-            act = E_READY;
+        if (seq < P_ATTACK_STEP) {
+            return 5;
         }
-        break;
-    case E_THROW2:
-        if (defs[act].animidx < 0) {
-            act = E_THROW;
+        if (seq < P_STRAFE_ATKF) {
+            return 6;
         }
-        break;
+        if (seq < P_ATTACK_LOW) {
+            return 7;
+        }
+        if (seq < P_ATTACK_PWRB) {
+            return 8;
+        }
+        if (seq < P_COMBO_ACTIVE1) {
+            return 11;
+        }
+        if (seq < P_THROW) {
+            return 12;
+        }
+        if (seq < P_ATTACK_PWRA_THROW) {
+            return 9;
+        }
+        if (seq < P_SSHOT) {
+            return 10;
+        }
+        return 11;
     }
-
-    seq = defs[act].animidx;
-    if (seq < 0 && act == E_DYING) {
-        seq = defs[E_HIT_REACT2].animidx;
+    if (seq >= P_COMBO_WAR1 && seq <= P_COMBO_JES) {
+        return 12;
     }
-    if (seq < 0) {
-        if (defs[E_READY].animidx >= 0) {
-            seq = defs[E_READY].animidx;
-        } else {
-            seq = 0;
-        }
-        interruptible = 1;
-        if (mode != 0) {
-            mode = 2;
-        }
+    if (seq >= P_DEFEND1 && seq <= P_DEFEND3) {
+        return 1;
     }
-    e70->repeat = interruptible;
-    result = AnimateATree(node, seq, mode);
-
-    if (result != 0) {
-        switch (cur) {
-        case E_READY:
-            break;
-        case E_ATTACK:
-        case E_ATTACK2:
-        case E_ATTACK4:
-        case E_ATTACK5:
-            if (act == E_ATTACK_R || act == E_ATTACK2_R || act == E_ATTACK4_R || act == E_ATTACK5_R) {
-                en->attack_flag |= 1;
-            }
-            break;
-        case E_ATTACK_PWR:
-            if (act == E_ATTACK_PWR_R) {
-                en->attack_flag |= 2;
-            }
-            break;
-        case E_THROW:
-        case E_THROW2:
-            if (act == E_THROW_FINISH) {
-                en->attack_flag |= 0x10;
-            }
-            break;
-        case E_RUNATTACK:
-            if (act == E_RUNATTACK2) {
-                en->attack_flag |= 0x10;
-            }
-            break;
-        }
-        switch (act) {
-        case E_ATTACK:
-        case E_ATTACK2:
-            if (en->type == E_GARM2) {
-                SfxSetParent((void*)StartEnemyAtkFX(0, 0), en->objgrp.node);
-            }
-            break;
-        case E_ATTACK_PWR:
-            if (en->type == E_GARM2) {
-                SfxSetParent((void*)StartEnemyAtkFX(0, 1), en->objgrp.node);
-            }
-            break;
-        case E_ATTACK_R:
-        case E_ATTACK2_R:
-        case E_ATTACK_PWR_R:
-        case E_HIT_REACT2:
-        case E_DYING:
-            break;
-        default:
-            if (en->type == E_GARM2) {
-                SfxDeleteParented(en->objgrp.node, 0, -1);
-            }
-            break;
-        }
+    if (seq >= P_DEFENDL && seq <= P_DEFENDF) {
+        return 1;
     }
-
-    if (result != 0) {
-        f32 dur = 0.0f;
-        f32 accum = 0.0f;
-
-        if (act >= E_THROW && act <= E_THROW_FINISH) {
-            dur = en->idle_time * gCurLevel->ene_mrate + en->idle_frac;
-        }
-        if (dur > 0.0) {
-            while (dur > 1.0) {
-                accum += 1.0;
-                dur = (f32)(dur - 1.0);
-            }
-            en->idle_frac = dur;
-            en->idle_secs = accum;
-            if (en->idle_secs >= 1.0) {
-                en->idle_secs = (f32)(0.0333333333 *
-                                 (s32)e70->numframes +
-                                 en->idle_secs);
-            }
-        }
-        return act;
+    if (seq == P_SHOVE) {
+        return 1;
     }
-    return cur;
+    return 0;
 }
 
 /* 0x800AC068  player action sequencer: advances the player action state
  * (p+0x208 current, p+0x20C requested, PlayerAttackType of both), drives the
  * atree animation (DoAnimateTree), pokes display-tree state (MBTreeClearFlags /
  * MBTreeSetFlags), and draws the GC-only anim debug overlay. */
-void DoPlayerAction(void* player)
+void DoPlayerAction(Player* pl)
 {
-    s32* p = (s32*)player;
-    Player* pl = (Player*)player;
-    f32* pf = (f32*)player;
-    animinfo* atree = (animinfo*)((u8*)player + 0x80);
-    char** action_names = lbl_80126C68;
-    void* node = (u8*)player + 0x7C;
-    /* InitActions fills these same 8-byte records for both player and enemy maps. */
-    ACTIONANIM* defs = (ACTIONANIM*)((u8*)player + 0x210);
-    s32 rpt = 0;
-    s32 next;
-    s32 cur;
-    s32 atkNext;
-    s32 atkCur;
-    s32 atkD;
-    f32 speed;
-    s32 mode;
-    s32 didt;
-    int frame;
-    s32 d;
-    s32 act;
-    s32 seq;
-    s32 combo;
-    s32 flags;
-    s32 adv;
     s32 dance;
+    s32 atkCur;
+    s32 flags;
+    char** action_names = lbl_80126C68;
+    int frame;
+    void* node = (u8*)pl + 0x7C;
+    s32 mode;
+    s32 next;
+    ACTIONANIM* defs = (ACTIONANIM*)((u8*)pl + 0x210);
+    s32 atkD;
+    s32 didt;
+    s32 d;
+    f32 speed;
+    s32 act;
+    s32 adv;
+    s32 rpt = 0;
+    s32 seq;
+    s32 cur;
+    animinfo* atree = (animinfo*)((u8*)pl + 0x80);
+    s32 atkNext;
+    s32 combo;
+    s32 unused[2]; /* fills 8 stack bytes; the original variable is not known */
 
-    next = pl->anim_20C;
+    act = next = pl->anim_20C;
     cur = pl->anim_208;
-    act = next;
-    *((u8*)p + 0x93) |= 2;
-    atkNext = PlayerAttackType(next);
+    atree->flags |= 2;
+    atkNext = PlayerAttackType(act);
     atkCur = PlayerAttackType(cur);
     speed = 0.0f;
     d = cur;
@@ -584,20 +245,12 @@ void DoPlayerAction(void* player)
         didt = 1;
         mode = 2;
         if (next == P_READY && pl->quest_state == 0) {
-            s32 hi, lo;
-            if ((gControllerButtons & 0x10) != 0) {
-                hi = 0xB4;
-            } else {
-                hi = 0x708;
-            }
-            if ((gControllerButtons & 0x10) != 0) {
-                lo = 0x3C;
-            } else {
-                lo = 600;
-            }
+            s32 hi = (gControllerButtons & 0x10) ? 180 : 1800;
+            s32 lo = (gControllerButtons & 0x10) ? 60 : 600;
+
             if (pl->vibe_timer > hi) {
-                mode = 1;
                 act = P_IDLE1;
+                mode = 1;
             } else if (pl->vibe_timer2 > lo) {
                 act = P_IDLE2;
                 mode = 1;
@@ -1208,12 +861,12 @@ void DoPlayerAction(void* player)
     case P_GET_UP:
     case P_GET_UP_FWD:
         mode = 0;
-        if (next == cur) {
+        if (act == cur) {
             act = P_READY;
         }
         break;
     case P_PICKUP:
-        if (next == cur) {
+        if (act == cur) {
             act = P_READY;
         }
         break;
@@ -1246,10 +899,10 @@ void DoPlayerAction(void* player)
     case P_SPIKE_HIT:
     case P_KNOCKBACK:
         mode = 0;
-        if (next >= P_FALL_DOWN) {
+        if (act >= P_FALL_DOWN) {
             mode = 3;
         }
-        if (next == cur) {
+        if (act == cur) {
             act = P_READY;
         }
         break;
@@ -1844,98 +1497,432 @@ void DoPlayerAction(void* player)
     }
 }
 
-/* 0x800ADBFC  classify an atree sequence index into a player attack type
- * (1 = quick attacks, 2..12 = melee/turbo family bands, 0 = not an attack). */
-s32 PlayerAttackType(s32 seq)
+/* 0x800AB8E0  enemy action dispatcher: switch on the current action, pick the
+ * next action id, substitute fallbacks when the sequence table has no entry,
+ * step the atree via AnimateATree, then run the SFX attach/detach side
+ * effects and the 0x18..0x1A walk-cycle timer. */
+enemy_action_type DoEnemyAction(Enemy* en)
 {
-    if (seq >= P_ATTACK_SLOW && seq < P_LAST_ATTACK) {
-        if (seq < P_ATTACK_QUICK) {
-            return 2;
-        }
-        if (seq < P_ATTACK_RIGHT) {
-            return 3;
-        }
-        if (seq < P_ATTACK_360) {
-            return 4;
-        }
-        if (seq < P_ATTACK_STEP) {
-            return 5;
-        }
-        if (seq < P_STRAFE_ATKF) {
-            return 6;
-        }
-        if (seq < P_ATTACK_LOW) {
-            return 7;
-        }
-        if (seq < P_ATTACK_PWRB) {
-            return 8;
-        }
-        if (seq < P_COMBO_ACTIVE1) {
-            return 11;
-        }
-        if (seq < P_THROW) {
-            return 12;
-        }
-        if (seq < P_ATTACK_PWRA_THROW) {
-            return 9;
-        }
-        if (seq < P_SSHOT) {
-            return 10;
-        }
-        return 11;
-    }
-    if (seq >= P_COMBO_WAR1 && seq <= P_COMBO_JES) {
-        return 12;
-    }
-    if (seq >= P_DEFEND1 && seq <= P_DEFEND3) {
-        return 1;
-    }
-    if (seq >= P_DEFENDL && seq <= P_DEFENDF) {
-        return 1;
-    }
-    if (seq == P_SHOVE) {
-        return 1;
-    }
-    return 0;
-}
-
-/* 0x800ADD24  resolve a NULL-terminated action-name list against an atree:
- * defs[i] = { AtreeFindSeq(atree, names[i]), frame count } (-1/0 when the
- * atree is missing or the sequence is not found). */
-void InitActions(atree* tree, ACTIONANIM* defs, char** names)
-{
-    s32 i;
+    /* Playback state belongs to the same tree instance passed to AnimateATree. */
+    atree* node = &en->atree;
+    animinfo* e70 = &node->animinfo;
+    ACTIONANIM* defs = en->actionlist;
+    s32 next = en->daction;   /* +0xD0 requested action */
+    s32 act;
+    s32 cur;
+    s32 mode = 2;
+    s32 interruptible = 1;
+    s32 sw;
     s32 seq;
+    s32 result;
+    s32 type;
 
-    for (i = 0; names[i] != 0; i++) {
-        if (tree != 0) {
-            seq = AtreeFindSeq(tree, names[i]);
-        } else {
-            seq = -1;
-        }
-        defs[i].animidx = seq;
-        if (seq >= 0) {
-            defs[i].nframes = tree->animinfo.seqheader[seq].numframes;
-        } else {
-            defs[i].nframes = 0;
-        }
+    cur = en->action;        /* +0xCC current action */
+    act = next;
+    if (act >= E_HIT_REACT1) {
+        sw = E_READY;
+    } else {
+        sw = cur;
     }
-}
+    switch (sw) {
+    case E_START:
+        type = en->type;
+        mode = 0;
+        interruptible = 0;
+        if (type == E_TROLL || type == E_GRUNT || type == E_LIZARDMAN || type == E_SORCERER) {
+            if (defs[E_WALK].animidx >= 0) {
+                act = E_WALK;
+            } else {
+                act = E_RUN;
+            }
+        }
+        break;
+    case E_READY:
+        if (en->type == E_GOLEM) {
+            if (next >= E_HIT_REACT1) {
+                mode = 2;
+            } else {
+                mode = 0;
+            }
+            interruptible = 0;
+        }
+        if (en->type == E_GARM2) {
+            mode = 2;
+        } else if (next == E_WALK && defs[E_READYTOWALK].animidx >= 0) {
+            act = E_READYTOWALK;
+            mode = 0;
+        } else if (next == E_RUN && defs[E_READYTORUN].animidx >= 0) {
+            act = E_READYTORUN;
+            mode = 0;
+        } else if (next == E_ATTACK || next == E_ATTACK2 || next == E_ATTACK_PWR) {
+            mode = 0;
+        }
+        break;
+    case E_READYTORUN:
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        } else {
+            mode = 0;
+            interruptible = 0;
+            if (defs[E_RUN].animidx >= 0) {
+                act = E_RUN;
+            } else {
+                act = E_WALK;
+            }
+        }
+        break;
+    case E_READYTOWALK:
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        } else {
+            mode = 0;
+            interruptible = 0;
+            if (defs[E_WALK].animidx >= 0) {
+                act = E_WALK;
+            } else {
+                act = E_RUN;
+            }
+        }
+        break;
+    case E_WALKTOREADY:
+    case E_RUNTOREADY:
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        } else {
+            mode = 0;
+            interruptible = 0;
+            act = E_READY;
+        }
+        break;
+    case E_WALK:
+    case E_FLY:
+    case E_HOVER:
+    case E_LANDING:
+        if (en->type == E_GOLEM && next == E_READY) {
+            mode = 0;
+            interruptible = 0;
+            act = E_READY;
+        }
+        if (next == E_READY) {
+            if (defs[E_WALKTOREADY].animidx >= 0) {
+                act = E_WALKTOREADY;
+            }
+            mode = 0;
+        }
+        break;
+    case E_RUN:
+        if (next == E_READY && defs[E_RUNTOREADY].animidx >= 0) {
+            act = E_RUNTOREADY;
+            mode = 0;
+        }
+        break;
+    case E_HIT_REACT1:
+        mode = 0;
+        interruptible = 0;
+        break;
+    case E_HIT_REACT2:
+        mode = 0;
+        interruptible = 0;
+        if (defs[E_GETUP].animidx >= 0) {
+            act = E_GETUP;
+        }
+        break;
+    case E_HIT_REACT3:
+        mode = 0;
+        interruptible = 0;
+        break;
+    case E_DYING:
+        mode = 0;
+        interruptible = 0;
+        break;
+    case E_GETUP:
+        mode = 0;
+        interruptible = 0;
+        break;
+    case E_TAUNT:
+        mode = 0;
+        interruptible = 0;
+        break;
+    case E_ATTACK:
+        mode = 0;
+        interruptible = 0;
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        } else {
+            act = E_ATTACK_R;
+        }
+        break;
+    case E_ATTACK_R:
+        mode = 0;
+        interruptible = 0;
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        } else {
+            if (defs[E_ATTACK2].animidx >= 0) {
+                act = E_ATTACK2;
+            } else {
+                if (next == E_ATTACK) {
+                    act = E_ATTACK;
+                }
+            }
+        }
+        break;
+    case E_ATTACK2:
+        mode = 0;
+        interruptible = 0;
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        } else {
+            act = E_ATTACK2_R;
+        }
+        break;
+    case E_ATTACK2_R:
+        mode = 0;
+        interruptible = 0;
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        } else {
+            if (next == E_ATTACK) {
+                act = E_ATTACK;
+            }
+        }
+        break;
+    case E_ATTACK_PWR:
+        mode = 0;
+        interruptible = 0;
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        } else {
+            act = E_ATTACK_PWR_R;
+        }
+        break;
+    case E_ATTACK_PWR_R:
+        mode = 0;
+        interruptible = 0;
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        }
+        break;
+    case E_ATTACK4:
+        mode = 0;
+        interruptible = 0;
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        } else {
+            act = E_ATTACK4_R;
+        }
+        break;
+    case E_ATTACK4_R:
+        if (next == E_READY && en->coll_pnum >= 0) {
+            act = E_ATTACK;
+        }
+        break;
+    case E_ATTACK5:
+        mode = 0;
+        interruptible = 0;
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        } else {
+            act = E_ATTACK5_R;
+        }
+        break;
+    case E_ATTACK5_R:
+        if (next == E_READY && en->coll_pnum >= 0) {
+            act = E_ATTACK;
+        }
+        break;
+    case E_RUNATTACK:
+        mode = 0;
+        interruptible = 0;
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        } else {
+            if (next == E_RUNATTACK) {
+                act = E_RUNATTACK2;
+            }
+        }
+        break;
+    case E_RUNATTACK2:
+        mode = 0;
+        interruptible = 0;
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        } else {
+            if (next == E_RUNATTACK) {
+                act = E_RUNATTACK;
+            }
+        }
+        break;
+    case E_THROW:
+        if (defs[E_THROW].animidx < 0) {
+            act = E_THROW2;
+            cur = E_THROW2;
+        }
+        /* fallthrough */
+    case E_THROW2:
+        mode = 0;
+        interruptible = 0;
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        } else {
+            act = E_THROW_FINISH;
+        }
+        break;
+    case E_THROW_FINISH:
+        mode = 0;
+        interruptible = 0;
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        } else {
+            if (next == E_THROW) {
+                act = E_THROW2;
+            } else if (next == E_READY) {
+                act = E_THROWTOREADY;
+            }
+        }
+        break;
+    case E_THROWTOREADY:
+        mode = 0;
+        interruptible = 0;
+        act = E_READY;
+        if (next >= E_HIT_REACT1) {
+            mode = 2;
+        }
+        break;
+    case E_NACTIONS:
+        break;
+    }
 
-/* 0x800ADDBC  request a new enemy action: refused while an interrupt-locked
- * action band (12..20, 24..26) still has time on its timer, or when the
- * already-requested action's priority is not lower than the new request's.
- * This reads/writes daction at +0xD0, not the active action at +0xCC. */
-void RequestEnemyAction(Enemy* e, s32 action)
-{
-    if (action >= E_ATTACK && action <= E_ATTACK5 && e->idle_secs > 0.0f) {
-        return;
+    /* missing-sequence fallbacks */
+    switch (act) {
+    case E_ATTACK2:
+    case E_ATTACK_PWR:
+    case E_ATTACK4:
+    case E_ATTACK5:
+        if (defs[act].animidx < 0) {
+            act = E_ATTACK;
+        }
+        break;
+    case E_WALK:
+    case E_READYTORUN:
+        if (defs[act].animidx < 0) {
+            act = E_RUN;
+        }
+        break;
+    case E_RUN:
+    case E_READYTOWALK:
+        if (defs[act].animidx < 0) {
+            act = E_WALK;
+        }
+        break;
+    case E_WALKTOREADY:
+    case E_RUNTOREADY:
+    case E_THROWTOREADY:
+        if (defs[act].animidx < 0) {
+            act = E_READY;
+        }
+        break;
+    case E_THROW2:
+        if (defs[act].animidx < 0) {
+            act = E_THROW;
+        }
+        break;
     }
-    if (action >= E_THROW && action <= E_THROW_FINISH && e->idle_secs > 0.0f) {
-        return;
+
+    seq = defs[act].animidx;
+    if (seq < 0 && act == E_DYING) {
+        seq = defs[E_HIT_REACT2].animidx;
     }
-    if (e_actpri[e->daction] >= e_actpri[action]) {
-        return;
+    if (seq < 0) {
+        if (defs[E_READY].animidx >= 0) {
+            seq = defs[E_READY].animidx;
+        } else {
+            seq = 0;
+        }
+        interruptible = 1;
+        if (mode != 0) {
+            mode = 2;
+        }
     }
-    e->daction = action;
+    e70->repeat = interruptible;
+    result = AnimateATree(node, seq, mode);
+
+    if (result != 0) {
+        switch (cur) {
+        case E_READY:
+            break;
+        case E_ATTACK:
+        case E_ATTACK2:
+        case E_ATTACK4:
+        case E_ATTACK5:
+            if (act == E_ATTACK_R || act == E_ATTACK2_R || act == E_ATTACK4_R || act == E_ATTACK5_R) {
+                en->attack_flag |= 1;
+            }
+            break;
+        case E_ATTACK_PWR:
+            if (act == E_ATTACK_PWR_R) {
+                en->attack_flag |= 2;
+            }
+            break;
+        case E_THROW:
+        case E_THROW2:
+            if (act == E_THROW_FINISH) {
+                en->attack_flag |= 0x10;
+            }
+            break;
+        case E_RUNATTACK:
+            if (act == E_RUNATTACK2) {
+                en->attack_flag |= 0x10;
+            }
+            break;
+        }
+        switch (act) {
+        case E_ATTACK:
+        case E_ATTACK2:
+            if (en->type == E_GARM2) {
+                SfxSetParent((void*)StartEnemyAtkFX(0, 0), en->objgrp.node);
+            }
+            break;
+        case E_ATTACK_PWR:
+            if (en->type == E_GARM2) {
+                SfxSetParent((void*)StartEnemyAtkFX(0, 1), en->objgrp.node);
+            }
+            break;
+        case E_ATTACK_R:
+        case E_ATTACK2_R:
+        case E_ATTACK_PWR_R:
+        case E_HIT_REACT2:
+        case E_DYING:
+            break;
+        default:
+            if (en->type == E_GARM2) {
+                SfxDeleteParented(en->objgrp.node, 0, -1);
+            }
+            break;
+        }
+    }
+
+    if (result != 0) {
+        f32 dur = 0.0f;
+        f32 accum = 0.0f;
+
+        if (act >= E_THROW && act <= E_THROW_FINISH) {
+            dur = en->idle_time * gCurLevel->ene_mrate + en->idle_frac;
+        }
+        if (dur > 0.0) {
+            while (dur > 1.0) {
+                accum += 1.0;
+                dur = (f32)(dur - 1.0);
+            }
+            en->idle_frac = dur;
+            en->idle_secs = accum;
+            if (en->idle_secs >= 1.0) {
+                en->idle_secs = (f32)(0.0333333333 *
+                                 (s32)e70->numframes +
+                                 en->idle_secs);
+            }
+        }
+        return act;
+    }
+    return cur;
 }

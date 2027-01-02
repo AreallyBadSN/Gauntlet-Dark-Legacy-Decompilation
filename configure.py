@@ -453,7 +453,9 @@ config.libs = [
             Object(Matching, "game/anim/anim_play.c", cflags=cflags_demo),
             Object(NonMatching, "game/anim/atree.c", cflags=cflags_demo),
             Object(Matching, "game/g3d/auxanim.c", cflags=cflags_demo),
-            Object(NonMatching, "game/anim/action.c", cflags=cflags_demo),
+            # Deferred inlining with reversed definition order, see the note in the file.
+            Object(Matching, "game/anim/action.c",
+                   cflags=cflags_demo + ["-inline auto,deferred"]),
             Object(Matching, "game/sys/main.c", cflags=cflags_demo),
             Object(NonMatching, "game/sys/memcard.c", cflags=cflags_demo),
             Object(NonMatching, "game/sys/cardutil.c", cflags=cflags_demo),
