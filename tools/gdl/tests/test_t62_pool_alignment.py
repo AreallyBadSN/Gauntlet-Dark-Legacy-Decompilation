@@ -28,7 +28,7 @@ clamp closed its exchanged constant loads too. R91's authentic debug-helper
 recovery closes CritterBossAI's count gap: it now supplies a mixed witness,
 with two anchored factor-binding differences and one uncertain edge pairing.
 Its original CritterUpdateChild helper and a separate acosf result closed those
-rows too; shop::show_gold, named by the carrier scan, is the live mixed witness.
+rows too; pb_texture::fn_800C7558, named by the carrier scan, is the live mixed one.
 The closed player-collision case is also checked, while fixed fixtures retain
 candidate-only, mixed, symmetric and asymmetric coverage independently of
 which reconstruction currently supplies a live example.
@@ -223,10 +223,12 @@ LIVE = (ROOT / "build/GUNE5D/obj/game/enemy/critter.o").is_file()
 # every configured unit: a whole-image sweep costs minutes, and these three
 # are the ones whose pool rows this file's claims rest on.
 # fn_800606FC moved with the ITEMS.OBJ head from gauntworld.c into items.c
-# (run 64 bounds pass) and lost its interior row there; the loud carrier is
-# now shop::shop_setup (scan of every incomplete game unit, 2026-09-09).
+# (run 64 bounds pass) and lost its interior row there; shop::shop_setup
+# followed until shop.c was finished. The loud carrier is now
+# pb_texture::fn_800C7558, the only function with both banners that the scan
+# of every incomplete game unit still finds.
 CARRIER_UNITS = ("game/game/player", "game/enemy/critter",
-                 "game/shop/shop")
+                 "game/pb/pb_texture")
 
 
 @unittest.skipUnless(LIVE, "needs the split target objects and a built tree")
@@ -244,16 +246,16 @@ class LiveCritter(unittest.TestCase):
         return buffer.getvalue()
 
     def test_reported_mixed_rows_have_current_count_context(self):
-        function = "show_gold"
-        text = self.clean("game/shop/shop", function)
+        function = "fn_800C7558"
+        text = self.clean("game/pb/pb_texture", function)
         self.assertIn("POOL-DEFECT CANDIDATE " + function, text)
         self.assertIn("POOL-DEFECT " + function, text)
         # One row is anchored, the other still requires alignment review.
         # Neither must hide the other.
-        self.assertIn("pool@0x24", text)
-        self.assertIn("pool@0x28", text)
-        target = fndiff.parse(ROOT / "build/GUNE5D/obj/game/shop/shop.o")
-        ours, _raw = fndiff.ours_object_path("game/shop/shop")
+        self.assertIn("pool@0x24c", text)
+        self.assertIn("pool@0x250", text)
+        target = fndiff.parse(ROOT / "build/GUNE5D/obj/game/pb/pb_texture.o")
+        ours, _raw = fndiff.ours_object_path("game/pb/pb_texture")
         counts = tuple(len(fndiff.instruction_lines(stream[function]))
                        for stream in (target, fndiff.parse(ours)))
         self.assertTrue(all(counts), "missing live instruction streams")
@@ -288,16 +290,16 @@ class LiveCritter(unittest.TestCase):
         # in exactly two functions, game/world/gauntworld::fn_800606FC and
         # game/game/player::damage_player; fn_800606FC then moved into
         # items.c with the ITEMS.OBJ head and lost its interior row, so the
-        # carrier is now game/shop/shop::shop_setup (both banners, one
-        # function). Its rows are the
-        # VALUES-DIFFER class rather than set_hidden_player's ADDRESSES-
-        # DIFFER one -- incidental to the claim, which is that an interior
-        # row keeps the loud banner while an edge row in the same function
-        # is demoted.
-        text = self.clean("game/shop/shop", "shop_setup")
-        self.assertIn("POOL-DEFECT shop_setup", text)
-        self.assertIn("POOL-DEFECT CANDIDATE shop_setup", text)
-        self.assertIn("VALUES DIFFER", text)
+        # carrier became game/shop/shop::shop_setup until shop.c was
+        # finished, and is now game/pb/pb_texture::fn_800C7558 (both
+        # banners, one function). Its rows are the ADDRESSES-DIFFER class
+        # like set_hidden_player's -- incidental to the claim, which is that
+        # an interior row keeps the loud banner while an edge row in the
+        # same function is demoted.
+        text = self.clean("game/pb/pb_texture", "fn_800C7558")
+        self.assertIn("POOL-DEFECT fn_800C7558", text)
+        self.assertIn("POOL-DEFECT CANDIDATE fn_800C7558", text)
+        self.assertIn("ADDRESSES DIFFER", text)
 
     def carriers(self, units=CARRIER_UNITS):
         """{unit::function: (loud, candidate)} for every both-banner shape.
@@ -348,11 +350,11 @@ class LiveCritter(unittest.TestCase):
                               % (CARRIER_UNITS,))
         self.assertTrue(demoted, "no demoted candidate survives in %s"
                                  % (CARRIER_UNITS,))
-        self.assertIn("game/shop/shop::shop_setup", loud,
+        self.assertIn("game/pb/pb_texture::fn_800C7558", loud,
                       "the carrier this file's live test uses has been"
                       " closed; the current census is loud=%s demoted=%s"
                       % (loud, demoted))
-        self.assertIn("game/shop/shop::show_gold", demoted,
+        self.assertIn("game/pb/pb_texture::fn_800C7558", demoted,
                       "candidate carrier closed; current census: %s" % census)
         self.assertNotIn("game/enemy/critter::CritterBossAI", census)
         self.assertNotIn("game/enemy/critter::CritterCollidePlayers", census)

@@ -138,7 +138,7 @@
  * lbl_80274EA0 (.bss block base, -0xC40 from the records), so our
  * extern-based displacements differ by construction until the flip-time
  * .bss claim; gPlayerRecords itself must stay extern gPlayers
- * (Matching shopquery pin).  NOT a per-fn matching failure -- do not grind.
+ * (Matching shop.c pin).  NOT a per-fn matching failure -- do not grind.
  * All other back-slice bodies are faithful Ghidra transcriptions pending
  * match passes (biggest first: PlayerProcessPowerups (skeleton -- real body
  * needed), set_hidden_player, damage_player, do_see_thru, load_player,
@@ -149,7 +149,7 @@
  * need claims when this TU flips to Matching.
  *
  * gPlayerRecords = gPlayers ([4] x 0x335C player records; stays lbl_ --
- * Matching shopquery.c references it).  HUD .bss layout (PLAYER.OBJ's own):
+ * Matching shop.c references it).  HUD .bss layout (PLAYER.OBJ's own):
  *   0x80274EA0 lbl_80274EA0[5]   potion-type -> texture id (the Xbox name
  *                                potionicon_tab is the char *[5] at 0x8011FCD4)
  *   0x80274EB4 hod_blit[4]         hand-of-death (shards&0x1000) icons

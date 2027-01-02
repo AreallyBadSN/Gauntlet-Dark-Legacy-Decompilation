@@ -319,17 +319,18 @@ game/sfx/sfx.c:
 game/shop/shop.c:
 	extab       start:0x80006EB0 end:0x80006F18
 	extabindex  start:0x8000AE58 end:0x8000AEF4
-	.text       start:0x800988A4 end:0x8009C228
-	.rodata     start:0x80114A3C end:0x80114A48
-	.data       start:0x8012318C end:0x801232C8
-
-game/shop/shopquery.c:
-	.text       start:0x8009C228 end:0x8009C2CC
+	.text       start:0x800988A4 end:0x8009C32C
+	.rodata     start:0x80114918 end:0x80114A48
+	.data       start:0x80122ED0 end:0x801232C8
+	.bss        start:0x802897D0 end:0x8028B5D0
+	.sdata      start:0x80343E00 end:0x80343E18
+	.sbss       start:0x80344C00 end:0x80344C20
+	.sdata2     start:0x803482F8 end:0x80348450
 
 game/sound/sounds_evt.c:
 	extab       start:0x80006F18 end:0x800072B0
 	extabindex  start:0x8000AEF4 end:0x8000B458
-	.text       start:0x8009C2CC end:0x800A00A0
+	.text       start:0x8009C32C end:0x800A00A0
 	.rodata     start:0x80114A48 end:0x80114C54
 	.data       start:0x801232C8 end:0x80124454
 

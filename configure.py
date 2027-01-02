@@ -509,9 +509,10 @@ config.libs = [
             Object(NonMatching, "game/pb/pb_window.c", cflags=cflags_demo),
             Object(Matching, "game/g3d/g3dMath3D.cpp", cflags=cflags_demo),
             Object(Matching, "game/ps2/fakelib.c", cflags=cflags_demo),
-            Object(Matching, "game/shop/shopquery.c", cflags=cflags_demo),
             Object(NonMatching, "game/sfx/sfx.c", cflags=cflags_demo),
-            Object(NonMatching, "game/shop/shop.c", cflags=cflags_demo),
+            # Deferred inlining with reversed definition order, see the note in the file.
+            Object(Matching, "game/shop/shop.c",
+                   cflags=cflags_demo + ["-inline auto,deferred"]),
             Object(NonMatching, "game/audio/sndfx.c", cflags=cflags_demo),
             Object(NonMatching, "game/sound/sounds_evt.c", cflags=cflags_demo),
             Object(NonMatching, "game/sound/sounds.c", cflags=cflags_demo),

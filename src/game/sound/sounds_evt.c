@@ -278,7 +278,6 @@ extern s32 lbl_80344C30;   /* 0..1 rotation counter */
 extern f32 sMusicFadeBase;
 extern f32 sMusicFadeCur;
 extern f32 sMusicVolPrev;
-extern f32 lbl_8034832C; /* player-slot empty threshold */
 extern f32 sMusicVolScale;
 extern s32 gBossType;
 extern level_data* gCurLevel;
@@ -290,31 +289,6 @@ extern f32 lbl_80348494;
 extern f32 lbl_80348498;
 
 /* ----------------------------------------------------------------- */
-
-#pragma opt_propagation off
-int AudioFindPlayerSlot(int pidx, int class_, int type)
-{
-    PlayerPowerup* slot = gPlayers[pidx].powerup;
-    f32 value;
-    f32 threshold;
-    int i;
-
-    for (i = 0; i < 11; i++) {
-        value = slot->timeleft;
-        threshold = lbl_8034832C;
-        if (value <= threshold) {
-            /* Retail also leaves the cursor on an inactive slot here. */
-            continue;
-        }
-        /* The flag field is unsigned; the lookup compares its int value. */
-        if ((int)slot->specialflags == type && slot->type == class_) {
-            return i;
-        }
-        slot++;
-    }
-    return -1;
-}
-#pragma opt_propagation reset
 
 void AudioPlay3DSel(int soundId, int p2, int pos, int sel)
 {

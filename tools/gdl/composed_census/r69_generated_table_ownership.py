@@ -20,8 +20,8 @@ from tools.gdl import datadiff, fndiff, webfrank
 
 CASES = {
     "game/shop/shop": (0x8012318C, 0x801232C8, (
-        ("jumptable_8012318C", "do_shopping_8009AA48", 0, 40),
-        ("jumptable_8012322C", "calculate_player_shopping_parameters_8009C0F0", 160, 39))),
+        ("jumptable_8012318C", "do_shopping", 0, 40),
+        ("jumptable_8012322C", "player_can_buy_item", 160, 39))),
     "game/mb/mb_particle": (0x80129544, 0x80129588, (
         ("jumptable_80129544", "MBDrawPsys", 0, 9),
         ("jumptable_80129568", "setupNewPMode_800CDCE4", 36, 8))),

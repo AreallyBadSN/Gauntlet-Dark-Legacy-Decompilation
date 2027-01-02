@@ -178,7 +178,7 @@ extern void  fn_8009C378(void); /* play shard-near audio cue */
  *  so it is left as gPlayers rather than renamed here.)
  */
 /* Typed view of the shared player-record array (kept as gPlayers: the
- * symbol is referenced by the Matching shopquery.c, so it must not be renamed;
+ * symbol is referenced by the Matching shop.c, so it must not be renamed;
  * the Player layout is defined in game/player.h). */
 extern Player gPlayers[4];
 

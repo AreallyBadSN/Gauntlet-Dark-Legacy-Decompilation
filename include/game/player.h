@@ -31,7 +31,7 @@ struct worldobj; /* game/worldobj.h (pointer-only here) */
  *   0x124 flags        VERIFIED  lwz r,292(base); rlwinm. bit 0x400
  *   0xDD0 char_save[]  VERIFIED  player_store_in_save: character*240, sth @+0/+2
  *   0xDD4/0xDD6       rune/shard fields within char_save, not the record base
- *   0x1EB8/0x1EBC item VERIFIED  shopquery.c PlayerItemState  lwz r,7864/7868
+ *   0x1EB8/0x1EBC item VERIFIED  shop.c player_owns_item lwz r,7864/7868
  *   0x1EC8 runes /
  *   0x1ECA shards          documented (prior verified research)
  *   0x2220..0x224C         char_save checkpoint-shadow scalars (see 0x1ECC note)
@@ -650,8 +650,8 @@ typedef struct Player {
     /* 0x0A7C */ f32 field_A7C;      /* shop displayed-att-speed snapshot [shop.c] */
     /* 0x0A80 */ PlayerSave save;    /* persistent character progress */
     /* 0x1EB4 */ f32 health;         /* hit points, 9999 display cap [player.c] */
-    /* 0x1EB8 */ s32 item_body_lo;   /* body-armor item flag (VERIFIED shopquery @7864) */
-    /* 0x1EBC */ s32 item_body_hi;   /* body-armor item flag (VERIFIED shopquery @7868) */
+    /* 0x1EB8 */ s32 item_body_lo;   /* body-armor item flag (VERIFIED shop.c @7864) */
+    /* 0x1EBC */ s32 item_body_hi;   /* body-armor item flag (VERIFIED shop.c @7868) */
     /* 0x1EC0 */ s32 exp;            /* experience points [player.c ModifyExp] */
     /* 0x1EC4 */ s32 gold;           /* gold, 99999 cap [player.c PlayerGiveGold] */
     /* 0x1EC8 */ u16 runes;          /* active-character rune count (documented) */
