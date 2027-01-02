@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 648" width="960" height="648" role="img" aria-label="2,791 of 2,990 functions match the original game" font-family="Segoe UI,Helvetica,Arial,sans-serif">
+<rect x="1" y="1" width="958" height="646" rx="12" fill="#121715" stroke="#33413a"/>
+<text x="40" y="82" font-size="60" fill="#f0eee6" text-anchor="start" font-weight="700">2,791</text>
+<text x="215" y="60" font-size="20" fill="#f0eee6" text-anchor="start" font-weight="400">of 2,990 functions match the original game exactly</text>
+<text x="215" y="84" font-size="16" fill="#aab8b0" text-anchor="start" font-weight="400">199 are left. 110 were added since this fork started.</text>
+<text x="40" y="138" font-size="15" fill="#f0eee6" text-anchor="start" font-weight="400">Functions</text>
+<rect x="225" y="124" width="600" height="18" rx="4" fill="#2a3430"/><rect x="225" y="124" width="538.0" height="18" rx="4" fill="#1f8a53"/><rect x="765.0" y="124" width="20.1" height="18" rx="4" fill="#62e39a"/>
+<text x="920" y="139" font-size="17" fill="#f0eee6" text-anchor="end" font-weight="600">93.3%</text>
+<text x="40" y="176" font-size="15" fill="#f0eee6" text-anchor="start" font-weight="400">Code, by size</text>
+<rect x="225" y="162" width="600" height="18" rx="4" fill="#2a3430"/><rect x="225" y="162" width="382.6" height="18" rx="4" fill="#1f8a53"/><rect x="609.6" y="162" width="60.8" height="18" rx="4" fill="#62e39a"/>
+<text x="920" y="177" font-size="17" fill="#f0eee6" text-anchor="end" font-weight="600">74.2%</text>
+<text x="40" y="214" font-size="15" fill="#f0eee6" text-anchor="start" font-weight="400">Code in finished files</text>
+<rect x="225" y="200" width="600" height="18" rx="4" fill="#2a3430"/><rect x="225" y="200" width="184.9" height="18" rx="4" fill="#1f8a53"/><rect x="411.9" y="200" width="73.5" height="18" rx="4" fill="#62e39a"/>
+<text x="920" y="215" font-size="17" fill="#f0eee6" text-anchor="end" font-weight="600">43.4%</text>
+<text x="40" y="252" font-size="15" fill="#f0eee6" text-anchor="start" font-weight="400">Data</text>
+<rect x="225" y="238" width="600" height="18" rx="4" fill="#2a3430"/><rect x="225" y="238" width="65.6" height="18" rx="4" fill="#1f8a53"/><rect x="292.6" y="238" width="45.3" height="18" rx="4" fill="#62e39a"/>
+<text x="920" y="253" font-size="17" fill="#f0eee6" text-anchor="end" font-weight="600">18.8%</text>
+<rect x="225" y="276" width="12" height="12" rx="3" fill="#1f8a53"/>
+<text x="244" y="287" font-size="13" fill="#aab8b0" text-anchor="start" font-weight="400">when this fork started, December 28, 2026</text>
+<rect x="525" y="276" width="12" height="12" rx="3" fill="#62e39a"/>
+<text x="544" y="287" font-size="13" fill="#aab8b0" text-anchor="start" font-weight="400">added since then</text>
+<path d="M40 308H920" stroke="#33413a"/>
+<text x="40" y="340" font-size="18" fill="#d3ad62" text-anchor="start" font-weight="600">The game’s own code, part by part</text>
+<text x="920" y="340" font-size="13" fill="#aab8b0" text-anchor="end" font-weight="400">functions that match / all functions</text>
+<text x="40" y="378" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">Animation</text>
+<rect x="155" y="366" width="220" height="14" rx="4" fill="#2a3430"/><rect x="155" y="366" width="220.0" height="14" rx="4" fill="#b98f3f"/>
+<text x="460" y="378" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">60 / 60</text>
+<text x="40" y="408" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">Bosses</text>
+<rect x="155" y="396" width="220" height="14" rx="4" fill="#2a3430"/><rect x="155" y="396" width="220.0" height="14" rx="4" fill="#b98f3f"/>
+<text x="460" y="408" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">29 / 29</text>
+<text x="40" y="438" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">C runtime</text>
+<rect x="155" y="426" width="220" height="14" rx="4" fill="#2a3430"/><rect x="155" y="426" width="220.0" height="14" rx="4" fill="#b98f3f"/>
+<text x="460" y="438" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">5 / 5</text>
+<text x="40" y="468" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">3D graphics</text>
+<rect x="155" y="456" width="220" height="14" rx="4" fill="#2a3430"/><rect x="155" y="456" width="220.0" height="14" rx="4" fill="#b98f3f"/>
+<text x="460" y="468" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">61 / 61</text>
+<text x="40" y="498" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">Shop</text>
+<rect x="155" y="486" width="220" height="14" rx="4" fill="#2a3430"/><rect x="155" y="486" width="220.0" height="14" rx="4" fill="#b98f3f"/>
+<text x="460" y="498" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">16 / 16</text>
+<text x="40" y="528" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">PS2 layer</text>
+<rect x="155" y="516" width="220" height="14" rx="4" fill="#2a3430"/><rect x="155" y="516" width="218.2" height="14" rx="4" fill="#b98f3f"/>
+<text x="460" y="528" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">124 / 125</text>
+<text x="40" y="558" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">Sound</text>
+<rect x="155" y="546" width="220" height="14" rx="4" fill="#2a3430"/><rect x="155" y="546" width="212.6" height="14" rx="4" fill="#b98f3f"/>
+<text x="460" y="558" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">144 / 149</text>
+<text x="40" y="588" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">Enemies</text>
+<rect x="155" y="576" width="220" height="14" rx="4" fill="#2a3430"/><rect x="155" y="576" width="212.1" height="14" rx="4" fill="#b98f3f"/>
+<text x="460" y="588" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">161 / 167</text>
+<text x="40" y="618" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">Audio</text>
+<rect x="155" y="606" width="220" height="14" rx="4" fill="#2a3430"/><rect x="155" y="606" width="209.8" height="14" rx="4" fill="#b98f3f"/>
+<text x="460" y="618" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">164 / 172</text>
+<text x="500" y="378" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">Drawing (mb)</text>
+<rect x="615" y="366" width="220" height="14" rx="4" fill="#2a3430"/><rect x="615" y="366" width="206.1" height="14" rx="4" fill="#b98f3f"/>
+<text x="920" y="378" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">208 / 222</text>
+<text x="500" y="408" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">Drawing (pb)</text>
+<rect x="615" y="396" width="220" height="14" rx="4" fill="#2a3430"/><rect x="615" y="396" width="202.8" height="14" rx="4" fill="#b98f3f"/>
+<text x="920" y="408" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">130 / 141</text>
+<text x="500" y="438" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">System</text>
+<rect x="615" y="426" width="220" height="14" rx="4" fill="#2a3430"/><rect x="615" y="426" width="199.0" height="14" rx="4" fill="#b98f3f"/>
+<text x="920" y="438" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">114 / 126</text>
+<text x="500" y="468" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">World</text>
+<rect x="615" y="456" width="220" height="14" rx="4" fill="#2a3430"/><rect x="615" y="456" width="188.9" height="14" rx="4" fill="#b98f3f"/>
+<text x="920" y="468" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">243 / 283</text>
+<text x="500" y="498" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">Menus</text>
+<rect x="615" y="486" width="220" height="14" rx="4" fill="#2a3430"/><rect x="615" y="486" width="182.6" height="14" rx="4" fill="#b98f3f"/>
+<text x="920" y="498" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">127 / 153</text>
+<text x="500" y="528" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">Core game</text>
+<rect x="615" y="516" width="220" height="14" rx="4" fill="#2a3430"/><rect x="615" y="516" width="177.5" height="14" rx="4" fill="#b98f3f"/>
+<text x="920" y="528" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">163 / 202</text>
+<text x="500" y="558" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">Effects</text>
+<rect x="615" y="546" width="220" height="14" rx="4" fill="#2a3430"/><rect x="615" y="546" width="157.1" height="14" rx="4" fill="#b98f3f"/>
+<text x="920" y="558" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">55 / 77</text>
+<text x="500" y="588" font-size="14" fill="#f0eee6" text-anchor="start" font-weight="400">Movies</text>
+<rect x="615" y="576" width="220" height="14" rx="4" fill="#2a3430"/><rect x="615" y="576" width="156.5" height="14" rx="4" fill="#b98f3f"/>
+<text x="920" y="588" font-size="14" fill="#f0eee6" text-anchor="end" font-weight="400">37 / 52</text>
+</svg>

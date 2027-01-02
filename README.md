@@ -1,29 +1,62 @@
-Gauntlet Dark Legacy \
-[![Build Status]][actions]
-[![Code Progress]][progress]
-[![Data Progress]][progress]
-[![Linked Progress]][progress]
-=============
+<p align="center">
+  <img src=".github/assets/banner.png" width="100%" alt="Gauntlet: Dark Legacy decompilation for the Nintendo GameCube. Turning machine code back into C source.">
+</p>
 
-[<img src="https://decomp.dev/sabishii-bit/Gauntlet-Dark-Legacy-Decompilation.svg?w=512&h=256" width="512" height="256">][progress]
+# Gauntlet: Dark Legacy decompilation
 
-[Build Status]: https://github.com/sabishii-bit/Gauntlet-Dark-Legacy-Decompilation/actions/workflows/build.yml/badge.svg
-[actions]: https://github.com/sabishii-bit/Gauntlet-Dark-Legacy-Decompilation/actions/workflows/build.yml
-[Code Progress]: https://decomp.dev/sabishii-bit/Gauntlet-Dark-Legacy-Decompilation.svg?mode=shield&measure=code&label=Code&category=all
-[Data Progress]: https://decomp.dev/sabishii-bit/Gauntlet-Dark-Legacy-Decompilation.svg?mode=shield&measure=complete_data&label=Data&category=all
-[Linked Progress]: https://decomp.dev/sabishii-bit/Gauntlet-Dark-Legacy-Decompilation.svg?mode=shield&measure=complete_code&label=Linked%20Code&category=all
-[progress]: https://decomp.dev/sabishii-bit/Gauntlet-Dark-Legacy-Decompilation
+This project rebuilds the source code of **Gauntlet: Dark Legacy** for the Nintendo GameCube.
+The goal is C and C++ code that a person could have written, and that compiles to exactly the same
+machine code as the original game.
 
-<!--
-The progress badges and graphic above are served by https://decomp.dev.
-They stay blank until the repository is registered there: sign in at
-decomp.dev with GitHub and add this project. CI already uploads the
-`report.json` progress report on every build of the default branch, which
-decomp.dev ingests automatically once the project is registered.
--->
+It is a fork of [sabishii-bit's decompilation](https://github.com/sabishii-bit/Gauntlet-Dark-Legacy-Decompilation),
+which did the groundwork and most of the matching. This fork carries on from there, one function at a time.
 
-A work-in-progress decompilation of **Gauntlet Dark Legacy** for the Nintendo GameCube, built with
-[decomp-toolkit](https://github.com/encounter/decomp-toolkit) and the
+## Progress
+
+<!-- progress:begin -->
+<img src=".github/assets/progress.svg" width="100%" alt="Progress: 2,791 of 2,990 functions match the original game. The numbers are in the table below.">
+
+| | Start of this fork | Now |
+| --- | ---: | ---: |
+| Functions that match exactly | 2,681 of 2,990 | **2,791 of 2,990** |
+| Matching code, by size | 63.8% | **74.2%** |
+| Finished files, built from C/C++ | 213 of 400 | **230 of 400** |
+| Code in finished files | 30.8% | **43.4%** |
+| Matching data | 10.9% | **18.8%** |
+<!-- progress:end -->
+
+"Matches" means that the compiler produces the same instructions as in the original game. A file is
+finished when all of its code and data match, and the game is then built from that source. For the
+other files the build still uses pieces taken from your own copy of the game.
+
+After a full build, `python tools/progress_card.py` updates the picture and the table.
+
+## What is being done
+
+**Finished since this fork started**
+
+| Part | Files |
+| --- | --- |
+| Bosses | `boss.c`, `bosscam.c` |
+| Animation | `action.c`, `atree.c` |
+| Graphics and text | `auxanim.c`, `mb_font.c`, `mb_model.c`, `pb_error.c` |
+| World and camera | `newcam.c`, `worldcol.c`, `btricol.c` |
+| Shop and menus | `shop.c`, `auxscreen.c`, `message.c` |
+| Sound and system | `dcs.c`, `fakelib.c`, `vsprintf.c`, `gamemain.c` |
+
+**Next**
+
+- Match the functions that are left. Most of them are already very close, and the last few
+  instructions are the hard part.
+- Finish more files, so that more of the game is built from source.
+- Match more of the data.
+
+Every change is tested before it goes online: the built game file must stay identical, and no
+function may get worse.
+
+## About this repository
+
+It is built with [decomp-toolkit](https://github.com/encounter/decomp-toolkit) and the
 [dtk-template](https://github.com/encounter/dtk-template) project structure.
 
 This repository does **not** contain any game assets or assembly whatsoever. An existing copy of the game is required.
@@ -66,7 +99,7 @@ Building
 - Clone the repository:
 
   ```sh
-  git clone https://github.com/sabishii-bit/Gauntlet-Dark-Legacy-Decompilation.git
+  git clone https://github.com/AreallyBadSN/Gauntlet-Dark-Legacy-Decompilation.git
   ```
 
 - Copy your game's disc image into `orig/GUNE5D/`.
