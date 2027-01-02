@@ -47,6 +47,32 @@ extern "C" {
 #define offsetof(type, memb) ((u32) & ((type*)0)->memb)
 #endif
 
+extern s32 gMovieAllocCount;
+extern void ResetAllocTot(void);
+
+/* The memory operators of this file are inline, and the file is built without
+ * automatic inlining: only functions marked inline are expanded. Inside an
+ * expanded helper they stay calls (__dla__FPv, __dl__FPv), as in the original.
+ * Open: the linker order of the two written-out copies. The original has them
+ * between the MoviePlayer constructor and ~MoviePlayerBase. */
+inline void operator delete[](void* p) throw() {
+    if (p != NULL) {
+        gMovieAllocCount--;
+        if (gMovieAllocCount == 0) {
+            ResetAllocTot();
+        }
+    }
+}
+
+inline void operator delete(void* p) throw() {
+    if (p != NULL) {
+        gMovieAllocCount--;
+        if (gMovieAllocCount == 0) {
+            ResetAllocTot();
+        }
+    }
+}
+
 typedef struct MovieGXColor {
     u8 r, g, b, a;
 } MovieGXColor;
@@ -116,13 +142,15 @@ typedef struct MovieBitmapHeader {
 
 /* File-local circular byte-ring: fn_800D9C5C allocates buffer/size and zeros
  * writePos/readPos, fn_800D9A14 consumes from readPos, fn_800D9B48 produces
- * at writePos, fn_800D9DA4/fn_800D9CF4 release it. Not a GC-verified name -
+ * at writePos, fn_800D9DA4/~MovieRingBuffer release it. Not a GC-verified name -
  * offsets verified purely from this TU's own usage. */
 typedef struct MovieRingBuffer {
     u8* buffer;
     u32 size;
     u32 writePos;
     u32 readPos;
+
+    ~MovieRingBuffer();
 } MovieRingBuffer;
 
 /* File-local RIFF chunk-list node, 0x28 bytes (matches the 0x2800-byte pool
@@ -176,6 +204,27 @@ typedef struct MovieChunkStream {
     /* 0x50 */ MovieChunkNode* activeNode;
     /* 0x54 */ u8* nodePoolRaw;       /* AllocHiMem'd block (0x2800 bytes = 256 nodes) */
     /* 0x58 */ MovieChunkNode* freeListHead;
+
+    ~MovieChunkStream();
+    /* The name is ours. The same releases stand in ~MovieChunkStream and
+     * MovieDecoderInitBuffers. */
+    void Free() {
+        delete[] rawBuffer;
+        rawBuffer = 0;
+        buffer = 0;
+        delete[] rawStaging;
+        rawStaging = 0;
+        stagingBuffer = 0;
+        delete[] nodePoolRaw;
+        bufferSize = 0;
+        highWater = 0;
+        writePos = 0;
+        _20 = 0;
+        _24 = 0;
+        freeListHead = 0;
+        activeNode = 0;
+        nodePoolRaw = 0;
+    }
 } MovieChunkStream;
 
 /* Codec / VQCodec -- the movie decoder's two-level class pair.  Both names are
@@ -221,6 +270,8 @@ public:
 };
 #pragma cplusplus off
 
+extern void AudioStreamStop(void);
+#pragma cplusplus on
 /* File-local streaming-audio pump state, AllocHiMem'd by PlayVQMovie and
  * stashed at movie+0x190; fn_800D9F20 (per-frame adsPoll/sndCmd17 pump) and
  * PlayVQMovie's own audio setup/teardown are its only readers/writers.
@@ -234,7 +285,14 @@ typedef struct MovieAudioState {
     u32 requestSize;
     u8 active;
     u8 _pad[3];
+
+    MovieAudioState();
+    ~MovieAudioState() {
+        AudioStreamStop();
+        delete[] buffer;
+    }
 } MovieAudioState;
+#pragma cplusplus off
 
 /* File-local top-level VQ movie-player record, 0x1D0 bytes - the size is not
  * inferred, it is PlayVQMovie's own __construct_new_array(movie, ctor, dtor,
@@ -424,7 +482,6 @@ void fn_800DB29C(MovieChunkStream* stream);
 MovieChunkNode* fn_800DB36C(MovieChunkStream* stream);
 void fn_800DB82C(MovieChunkStream* stream, int fd, u32 offset);
 void fn_800DA60C(u8* movie);
-u32 fn_800DA6A4(u8* movie, u32 decodeFrame, f32 elapsed);
 s32 fn_800DA920(u8* movie, const char* name);
 u32 fn_800DACD8(int movie, u8* header);
 u8 MovieDecoderInitBuffers(MovieChunkStream* decoder, u32 size, u32 hasAudio);
@@ -509,45 +566,22 @@ void fn_800D86C8(u32 param_1, u8* param_2, int param_3) {
  * __vt__7VQCodec (0x801296CC) at slot 5, and the field it releases -- +0x18 --
  * is Codec::alloc, the same pointer Codec's destructor frees.  Its method NAME
  * is not recoverable (the Xbox port of this TU is an unrelated D3D/WMV class,
- * so the PDB corroborates nothing here), so it keeps its placeholder symbol;
- * only the C++ PARSE and the empty exception specification are adopted, which
- * is what the target's codegen actually depends on.  Same shape and same
- * mechanism as dtor_800DBB94: the `throw()` is what emits the
- * `addi r3,<fp>,16 / bl __unexpected` island, and the C++ parse is what
- * supplies the frame pointer and the aliased `lmw` teardown. */
+ * so the PDB corroborates nothing here), so it keeps its placeholder symbol. */
 #pragma cplusplus on
-/* The allocation-counter half of a release: null-checking, inline, and
- * emitting no symbol of its own.  Called behind a null check it gives the two
- * tests of the same cr0 back to back that the target shows, exactly as
- * `if (p) delete p;` expands.  The empty exception specification models the
- * inlined global `operator delete` (which carries throw()): each inlined copy
- * contributes one __unexpected island, and the callers have no throw() of their
- * own.  It cannot simply be `::operator delete`: that operator's out-of-line
- * body is defined further down (its .text slot is fixed by the target's
- * function order), and MWCC only inlines an operator it has already seen, so at
- * these earlier call sites the call would degrade to `bl __dl__FPv`. */
-static inline void MovieReleaseAllocEH(void* p) throw() {
-    if (p != NULL) {
-        gMovieAllocCount--;
-        if (gMovieAllocCount == 0) {
-            ResetAllocTot();
-        }
-    }
-}
 
 s32 fn_800D8784(MovieDecodeState* state) {
     if (state->chunk != NULL) {
-        MovieReleaseAllocEH(state->chunk);
+        delete[] state->chunk;
     }
     state->chunk = 0;
     return 0;
 }
 
-/* The matching allocation: tags the block with the running allocation count.
- * The name is ours; an inline step here is what the exception-table slots of
- * fn_800D96B0 and fn_800D9C5C point to (they are closer with it, not exact). */
-static inline void* MovieAlloc(u32 size) {
-    return AllocHiMem(size, (u32)gMovieAllocCount++);
+/* The matching allocation: tags the block with the running allocation count. */
+inline void* operator new[](unsigned long size) {
+    void* p = AllocHiMem(size, (u32)gMovieAllocCount++);
+
+    return p;
 }
 #pragma cplusplus off
 
@@ -1165,7 +1199,6 @@ extern "C" u32 fn_800D96B0(MovieDecodeState* self, u32 unused, u8* header)
     s32 height;
     s32 halfPixels;
     s32 size;
-    u8 unused2[8]; /* unrecovered local: closes the frame to the target's 72 */
 
     (void)unused;
     self->width = *(u32*)(header + offsetof(MovieBitmapHeader, width));
@@ -1198,9 +1231,9 @@ extern "C" u32 fn_800D96B0(MovieDecodeState* self, u32 unused, u8* header)
     }
 
     if (self->chunk != NULL) {
-        MovieReleaseAllocEH(self->chunk);
+        delete[] self->chunk;
     }
-    self->chunk = (u8*)MovieAlloc((u32)size + 308);
+    self->chunk = new u8[size + 308];
     self->frame = 0;
     return 0;
 }
@@ -1366,7 +1399,6 @@ u32 fn_800D9B48(MovieRingBuffer* param_1, u8* param_2, int param_3) {
     return 1;
 }
 
-#pragma dont_inline on
 int fn_800D9C34(MovieRingBuffer* p) {
     int hi = p->writePos;
     int lo = p->readPos;
@@ -1375,38 +1407,23 @@ int fn_800D9C34(MovieRingBuffer* p) {
     }
     return (int)p->size + (hi - lo);
 }
-#pragma dont_inline off
 
-/* C++ region for the same reason as fn_800DBA80: the buffer release is a real
- * `operator delete`, whose inlined body brings the empty-exception-specification
- * __unexpected island the hand-written C form cannot produce. */
 #pragma cplusplus on
 extern "C" void fn_800D9C5C(MovieRingBuffer* p, int n) {
-    u8 unused[8]; /* unrecovered local: closes the frame to the target's 72 */
 
-    MovieReleaseAllocEH(p->buffer);
+    delete[] p->buffer;
     p->buffer = 0;
     p->size = n;
-    p->buffer = (u8*)MovieAlloc(p->size);
+    p->buffer = new u8[p->size];
     p->readPos = 0;
     p->writePos = 0;
 }
 #pragma cplusplus off
 
-/* Kept out-of-line: the target calls this from dtor_800DBB94 (`addi r3,r28,60`
- * / `li r4,-1` / `bl`), and it is that destructor's only call site.  The
- * dont_inline that reproduces the call is applied at the CALLER, not here: this
- * region has to stay free for the inliner so the two releases below expand in
- * place and bring their __unexpected islands (target r31+44 and r31+16). */
+/* Called by ~MovieChunkStream for its member `audio`. */
 #pragma cplusplus on
-extern "C" int* fn_800D9CF4(int* p, s16 releaseAgain) {
-    if (p != 0) {
-        MovieReleaseAllocEH((void*)*(u32*)p);
-        if (releaseAgain > 0) {
-            MovieReleaseAllocEH(p);
-        }
-    }
-    return p;
+MovieRingBuffer::~MovieRingBuffer() {
+    delete[] buffer;
 }
 #pragma cplusplus off
 
@@ -1416,14 +1433,12 @@ extern "C" int* fn_800D9CF4(int* p, s16 releaseAgain) {
 #pragma scheduling on
 #endif
 
-#pragma dont_inline on
 void fn_800D9DA4(MovieRingBuffer* p) {
     p->size = 0;
     p->buffer = 0;
     p->readPos = 0;
     p->writePos = 0;
 }
-#pragma dont_inline off
 
 int fn_800D9DBC(u32 param_1, char* param_2, int param_3, u8* param_4) {
     int outLen;
@@ -1750,18 +1765,13 @@ void __dla__FPv(void* p);
 #pragma cplusplus on
 extern "C" void fn_800DA60C(register u8* m)
 {
-    register u8* strm;
     register u8* self = m;
     register u32 active;
 
     active = *(u32*)(self + offsetof(MovieState, audio));
     if (active != 0) {
         AudioStreamStop();
-        if ((strm = *(u8**)(self + offsetof(MovieState, audio))) != 0) {
-            AudioStreamStop();
-            __dla__FPv(*(void**)(strm + 4));
-            __dl__FPv(strm);
-        }
+        delete *(MovieAudioState**)(self + offsetof(MovieState, audio));
         *(u32*)(self + offsetof(MovieState, audio)) = 0;
     }
     ((MovieCodec*)(self + 336))->close();
@@ -1773,13 +1783,29 @@ extern "C" void fn_800DA60C(register u8* m)
 }
 #pragma cplusplus off
 
+#pragma cplusplus on
+/* The allocation and the set-up of the audio state are one `new` expression. */
+inline void* operator new(unsigned long size) {
+    void* p = AllocHiMem(size, (u32)gMovieAllocCount++);
+
+    return p;
+}
+
+inline MovieAudioState::MovieAudioState() {
+    command = sndCmd16(0xC000);
+    buffer = new u8[0xC000];
+    requestSize = 0;
+    offset = 0;
+    remaining = 0;
+    active = 0;
+}
+
 /* Advance the VQ stream by one presentation interval and prime its audio. */
-u32 fn_800DA6A4(register u8* movie, register u32 decodeFrame, f32 elapsed)
+bool fn_800DA6A4(u8* movie, u32 decodeFrame, f32 elapsed)
 {
-    u8 unused[24];
-    register MovieAudioState* audio;
+    MovieAudioState* audio;
     u32 frame;
-    register u32* chunk;
+    u32* chunk;
 
     if (*(s32*)(movie + offsetof(MovieState, fd)) == 0 || movie[0x1A] != 0) {
         return FALSE;
@@ -1795,18 +1821,7 @@ u32 fn_800DA6A4(register u8* movie, register u32 decodeFrame, f32 elapsed)
     fn_800DB3D4((MovieChunkStream*)(movie + 0x20), *(s32*)(movie + offsetof(MovieState, fd)), 0xA000);
     if (movie[0x19] != 0) {
         if (movie[0x18] != 0) {
-            s32 tag = gMovieAllocCount++;
-            audio = AllocHiMem(sizeof(MovieAudioState), tag);
-            if (audio != NULL) {
-                audio->command = sndCmd16(0xC000);
-                tag = gMovieAllocCount++;
-                audio->buffer = AllocHiMem(0xC000, tag);
-                audio->requestSize = 0;
-                audio->offset = 0;
-                audio->remaining = 0;
-                audio->active = 0;
-            }
-            *(MovieAudioState**)(movie + offsetof(MovieState, audio)) = audio;
+            *(MovieAudioState**)(movie + offsetof(MovieState, audio)) = new MovieAudioState;
             audio = *(MovieAudioState**)(movie + offsetof(MovieState, audio));
             audio->active = (u8)fn_800DB2F4((MovieChunkStream*)(gMovieStreamState + 0x20), audio->buffer, 0, 0xC000);
             if (audio->active != 0) {
@@ -1823,7 +1838,7 @@ u32 fn_800DA6A4(register u8* movie, register u32 decodeFrame, f32 elapsed)
         *(f32*)(movie + offsetof(MovieState, playTime)) += elapsed;
     }
 
-    frame = __cvt_fp2unsigned(*(f32*)(movie + offsetof(MovieState, playTime)) / *(f32*)(movie + offsetof(MovieState, frameInterval)));
+    frame = (u32)(*(f32*)(movie + offsetof(MovieState, playTime)) / *(f32*)(movie + offsetof(MovieState, frameInterval)));
     if (frame <= *(u32*)(movie + offsetof(MovieState, frameIndex))) {
         goto done;
     }
@@ -1835,7 +1850,9 @@ u32 fn_800DA6A4(register u8* movie, register u32 decodeFrame, f32 elapsed)
             chunk = (u32*)fn_800DB36C((MovieChunkStream*)(movie + 0x20));
         }
         if (chunk == NULL) {
-            return *(u32*)(movie + offsetof(MovieState, frameIndex)) < *(u32*)(movie + offsetof(MovieState, videoStreamHeader[0x20]));
+            u32 count = *(u32*)(movie + offsetof(MovieState, videoStreamHeader[0x20]));
+
+            return *(u32*)(movie + offsetof(MovieState, frameIndex)) < count;
         }
         if (decodeFrame == 0) {
             fn_800DB29C((MovieChunkStream*)(movie + 0x20));
@@ -1851,9 +1868,10 @@ done:
     return TRUE;
 }
 
+#pragma cplusplus off
+
 /* movie open: sceOpen/sceRead the Gauntlet VQMovies .avi file, asserts on failure (MoviePlayer.cpp) */
 #pragma cplusplus on
-#pragma dont_inline on
 extern "C" s32 fn_800DA920(u8* movie, const char* name)
 {
     u8 headerStorage[4128];
@@ -1870,14 +1888,8 @@ extern "C" s32 fn_800DA920(u8* movie, const char* name)
         *(s32*)(movie + offsetof(MovieState, fd)) = 0;
     }
     if (*(u8**)(movie + offsetof(MovieState, audio)) != NULL) {
-        u8* stream;
-
         AudioStreamStop();
-        if ((stream = *(u8**)(movie + offsetof(MovieState, audio))) != NULL) {
-            AudioStreamStop();
-            __dla__FPv(*(void**)(stream + 4));
-            __dl__FPv(stream);
-        }
+        delete *(MovieAudioState**)(movie + offsetof(MovieState, audio));
         *(u32*)(movie + offsetof(MovieState, audio)) = 0;
     }
 
@@ -1993,7 +2005,6 @@ extern "C" s32 fn_800DA920(u8* movie, const char* name)
     gMovieFrameTimeReset = 0;
     return 1;
 }
-#pragma dont_inline off
 #pragma cplusplus off
 
 /* VQ .avi header parser (ReadF32LE/ReadU16LE/ReadU32LE) */
@@ -2078,203 +2089,69 @@ u32 fn_800DACD8(int param_1, u8* param_2) {
     return 1;
 }
 
-/* MoviePlayer teardown (AudioStreamStop, operator delete, dtor_800DBB94) */
+/* MoviePlayer teardown (AudioStreamStop, operator delete, ~MovieChunkStream) */
 /* C++ region: the exception specification must match the definition's. */
 #pragma cplusplus on
-MovieChunkStream* dtor_800DBB94(MovieChunkStream* self, s16 deleting) throw();
 
-/* MoviePlayer -- the concrete movie player.  RTTI record .sdata 0x80344008 =
- * { name 0x80117648 -> "MoviePlayer", base -> MoviePlayerBase }; vtable
- * __vt__11MoviePlayer, whose first virtual slot is this destructor.  Non-virtual
- * spelling and no exception specification, per the same recipe as the
- * Codec/VQCodec pair above.
+/* MoviePlayer and its base. Both names come from the RTTI records the game
+ * carries (.sdata 0x80344000 and 0x80344008). The member names are ours.
  *
- * TWO DELIBERATE DEVIATIONS from the class the RTTI describes.  Both are forced
- * by this TU's split, both are byte-identical to the target, and both are
- * recorded as reconstruction debt rather than hidden:
- *
- * (1) Spelled WITHOUT the `: public MoviePlayerBase` inheritance the RTTI
- *     proves, with the base teardown written out by hand as the trailing
- *     `if (self != NULL) self[0] = __vt__15MoviePlayerBase`.  The target INLINES the base
- *     destructor at that point, and MWCC only inlines a base whose body it has
- *     already seen -- but __dt__15MoviePlayerBaseFv must stay defined further
- *     down, because the target's function order fixes its own .text slot at
- *     0x800DB21C.  Moving that body into the class to make it inlinable would
- *     stop the out-of-line copy being emitted at all (this TU's split owns no
- *     .data, so the vtable that would otherwise odr-use it is linked from
- *     original bytes), trading one exact function for another.
- *
- * (2) `operator delete` is a CLASS member, defined inline, and it is what the
- *     compiler-synthesised deleting branch calls.  This is the mechanism the
- *     target's own layout points to: that branch's allocation-counter code is
- *     INLINED here, yet the global operator-delete pair is emitted AFTER this
- *     function (__dla__FPv 0x800DB15C, __dl__FPv 0x800DB1BC), and MWCC will not
- *     inline a global operator delete it has not yet seen -- measured.  An
- *     inline class-scope operator delete satisfies both constraints at once: it
- *     is available for inlining here, and being inline and never odr-used it
- *     emits no symbol of its own, leaving the global pair's addresses intact. */
-class MoviePlayer {
+ * The chunk stream and the decoder are real members with destructors: the
+ * compiler adds their destructor calls, and it stores `this` in the constructor
+ * for its exception table. Still written by hand: the vtable pointers, because
+ * the vtables are not split out yet, and the two member set-up calls in the
+ * constructor. The original's exception table names ~MovieChunkStream there, so
+ * fn_800DBC64 was a real constructor. Written that way, the vtable pointer is
+ * stored too late; that probably needs real virtual functions. */
+class MoviePlayerBase {
 public:
-    u32 words[116];
+    u32 vtable;
 
-    void operator delete(void* p) throw() {
-        if (p != NULL) {
-            gMovieAllocCount--;
-            if (gMovieAllocCount == 0) {
-                ResetAllocTot();
-            }
-        }
-    }
+    MoviePlayerBase() { vtable = (u32)__vt__15MoviePlayerBase; }
+    ~MoviePlayerBase() { vtable = (u32)__vt__15MoviePlayerBase; }
+};
 
+class MoviePlayer : public MoviePlayerBase {
+public:
+    u32 _04[6];
+    s32 fd;
+    MovieChunkStream stream;
+    u32 _7C[53];
+    VQCodec decoder;
+    u32 _184[3];
+    MovieAudioState* audio;
+    u32 _194[15];
+
+    MoviePlayer();
     ~MoviePlayer();
 };
 
 MoviePlayer::~MoviePlayer() {
-    u32* self = (u32*)this;
-    u32* stream;
-
-    self[0] = (u32)__vt__11MoviePlayer;
-    if ((s32)self[7] != 0) {
-        sceClose((s32)self[7]);
+    vtable = (u32)__vt__11MoviePlayer;
+    if (fd != 0) {
+        sceClose(fd);
     }
-    if (self[100] != 0) {
+    if (audio != NULL) {
         AudioStreamStop();
-        /* Assignment-in-condition, not a separate statement: the split form
-         * loads through r0 and copies (`lwz r0,400 / cmplwi / mr r30,r0`),
-         * where the target loads straight into the callee-saved home
-         * (`lwz r30,400(r28) / cmplwi r30,0`). */
-        if ((stream = (u32*)self[100]) != NULL) {
-            AudioStreamStop();
-            __dla__FPv((void*)stream[1]);
-            __dl__FPv(stream);
-        }
-    }
-    ((VQCodec*)(self + 0x54))->~VQCodec();
-    dtor_800DBB94((MovieChunkStream*)(self + 8), -1);
-    if (self != NULL) {
-        self[0] = (u32)__vt__15MoviePlayerBase;
+        delete audio;
     }
 }
 
-/* The MoviePlayer CONSTRUCTOR, and the twin of the destructor above.  Three
- * independent lines of evidence fix this identity, so the mangled name is not a
- * guess: (1) it is passed as the CTOR argument of __construct_new_array at the
- * PlayVQMovie call site, in the same call whose DTOR argument is
- * __dt__11MoviePlayerFv; (2) it stores the base vptr and then the derived vptr
- * into offset 0 -- the canonical CodeWarrior derived-class constructor prologue,
- * and the mirror image of the destructor's trailing base-vptr restore; (3) it
- * returns `this`, which is the constructor ABI.  A default constructor's mangled
- * name is fully determined by the RTTI class name alone (exactly as for the
- * destructors), so no method-name recovery is needed.
- *
- * Written as a real constructor rather than a free function so the `return this`
- * is compiler-synthesised: the hand-written form needed a `volatile` parameter
- * to fake the entry spill, and that fake was what mis-scheduled the r31 save
- * out of the prologue.  Both vptr stores stay explicit because the class is
- * deliberately spelled non-virtual and without its base, per the two recorded
- * deviations above. */
+MoviePlayer::MoviePlayer() {
+    vtable = (u32)__vt__11MoviePlayer;
+    fn_800DBC64(&stream);
+    fn_800DBE04((u32*)&decoder);
+    fd = 0;
+    audio = NULL;
+}
+
 #pragma cplusplus off
-
-/* MEASURED, so the next session does not re-spend the probes: writing this as a
- * real `MoviePlayer::MoviePlayer()` member DOES fix the save placement -- it
- * moves `stw r31,20(r1)` into the prologue at +0x14, exactly where the target
- * has it, which is the whole reason the free-function form misses -- but the
- * constructor form then caps at 24 instructions and never re-creates the
- * target's `this` home (`stw r3,8(r1)` at +0x18 with the `lwz r31,8(r1)`
- * reload at +0x24).  Four forms were measured: plain `self = (u32*)this`
- * (real 7), member-array `words[]` access (real 7, neutral), a `volatile`
- * home local (real 11, adds a store and forces stmw), and hoisting both
- * vtable addresses into temps so they are simultaneously live (real 17,
- * multiset back to 3t but still 24 insns).  The free-function form below keeps
- * real 2 because its `volatile` parameter buys the home, and that is the ONLY
- * reason it wins; the two mechanisms have not been obtained together from
- * source.  The likely honest resolution is the one deviation this file
- * deliberately does not take: real member sub-objects at +32/+336 constructed
- * through a member-init list, whose EH cleanup is what homes `this` -- that is
- * a whole-class restructure that would disturb the exact destructor, so it is
- * left as recorded debt rather than attempted piecemeal. */
-u32* __ct__11MoviePlayerFv(u32* volatile p) {
-    u32* self = p;
-
-    self[0] = (u32)__vt__15MoviePlayerBase;
-    self[0] = (u32)__vt__11MoviePlayer;
-    fn_800DBC64((MovieChunkStream*)(self + 8));
-    fn_800DBE04(self + 0x54);
-    self[7] = 0;
-    self[100] = 0;
-    return self;
-}
 
 #ifdef __MWERKS__
 #pragma optimization_level 4
 #pragma peephole on
 #pragma scheduling on
 #endif
-
-/* The real C++ global operator-delete pair. Written as genuine operators (not
- * as C functions spelled with their mangled names): MWCC mangles them to
- * exactly the target's __dla__FPv / __dl__FPv, and only the operator form gets
- * the empty-exception-specification EH scaffolding (r31 frame pointer, the
- * __unexpected island, frame 48) that the target's 24-instruction bodies
- * carry. Defining operator delete HERE -- before the destructor below -- is
- * also what lets MWCC inline it into that destructor's compiler-synthesised
- * deleting branch, which is how the target's dtor body is shaped. */
-#pragma cplusplus on
-
-void operator delete[](void* p) throw() {
-    if (p != NULL) {
-        gMovieAllocCount--;
-        if (gMovieAllocCount == 0) {
-            ResetAllocTot();
-        }
-    }
-}
-
-void operator delete(void* p) throw() {
-    if (p != NULL) {
-        gMovieAllocCount--;
-        if (gMovieAllocCount == 0) {
-            ResetAllocTot();
-        }
-    }
-}
-
-#ifdef __MWERKS__
-#pragma optimization_level 4
-#pragma peephole on
-#pragma scheduling on
-#endif
-
-/* MoviePlayerBase -- the movie player's abstract base class.  The name is not
- * invented: the GameCube build carries CodeWarrior RTTI, and the base class's
- * vtable __vt__15MoviePlayerBase begins with a pointer to the RTTI record at .sdata
- * 0x80344000, whose layout is validated against the known-named control
- * __RTTI__Q23std9exception (0x80344048 -> "std::exception").  That record
- * reads { name = 0x80117654 -> "MoviePlayerBase", base = NULL }, and the same
- * vtable's only virtual slot is this destructor at 0x800DB21C.  (The derived
- * class resolves the same way: vtable __vt__11MoviePlayer -> RTTI 0x80344008 ->
- * { "MoviePlayer", base -> MoviePlayerBase }, dtor 0x800DB008.)
- *
- * Declared with a NON-virtual destructor on purpose.  CodeWarrior gives every
- * destructor -- virtual or not -- the hidden `short` in-charge parameter and
- * the compiler-synthesised deleting branch, so the non-virtual spelling
- * reproduces the target's body exactly while NOT emitting a __vt__ object into
- * this TU (the real vtable lives in unsplit .data and is linked from the
- * original bytes).  The destructor must also NOT carry `throw()`: an empty
- * exception specification on the destructor itself adds a SECOND __unexpected
- * island and grows the frame 48 -> 72.  Measured against the target: this form
- * is instruction-for-instruction identical, including the `mr r3,r30` that
- * lands inside the epilogue between `lwz r0,52(r31)` and `lmw r30,40(r12)` --
- * the compiler-synthesised `return this` that only a real destructor emits. */
-class MoviePlayerBase {
-public:
-    ~MoviePlayerBase();
-};
-
-MoviePlayerBase::~MoviePlayerBase() {
-    *(u32*)this = (u32)__vt__15MoviePlayerBase;
-}
-#pragma cplusplus off
 
 void fn_800DB29C(MovieChunkStream* self) {
     MovieChunkNode* node = self->activeNode;
@@ -2540,11 +2417,6 @@ void fn_800DB82C(MovieChunkStream* param_1, int param_2, u32 param_3) {
     param_1->_4C = 0;
 }
 
-/* dont_inline here rather than on fn_800D9C5C itself: this is that function's
- * only call site, and the target calls it out of line.  Suppressing the inliner
- * from the CALLER side keeps that call while leaving fn_800D9C5C's own region
- * free to inline the release helper it needs for its __unexpected island. */
-#pragma dont_inline on
 u8 MovieDecoderInitBuffers(MovieChunkStream* param_1, u32 param_2, u32 param_3) {
     int iVar3;
     int iVar4;
@@ -2587,14 +2459,7 @@ u8 MovieDecoderInitBuffers(MovieChunkStream* param_1, u32 param_2, u32 param_3) 
     *(u32*)(param_1->nodePoolRaw + iVar4 * 0x28) = 0;
     return param_1->buffer != 0;
 }
-#pragma dont_inline off
 
-/* Parsed as C++ so the three buffer releases are real `operator delete` calls.
- * The target inlines that operator's body at each site, and because the operator
- * carries an empty exception specification each inlined copy also brings its own
- * __unexpected island (islands at r31+76/+48/+20, frame 0x70) -- scaffolding the
- * hand-written C form of this loop could not produce.  fn_800DBA80 itself takes
- * NO throw() spec: one more would add a fourth island. */
 #pragma cplusplus on
 extern "C" void fn_800DBA80(u8* dec, s32 fd) {
     u32* self = (u32*)dec;
@@ -2623,42 +2488,10 @@ extern "C" void fn_800DBA80(u8* dec, s32 fd) {
 #pragma scheduling on
 #endif
 
-/* Same C++ EH shape as __dt__15MoviePlayerBaseFv: parsed as C++ for the empty exception
- * specification, which is what emits the __unexpected edge and the r31
- * frame-pointer prologue. */
 #pragma cplusplus on
-/* Caller-side dont_inline: the target calls fn_800D9CF4 out of line from here,
- * and this is its only call site (suppressing the inliner at the callee instead
- * would also stop fn_800D9CF4 inlining its own release helpers). */
-#pragma dont_inline on
-MovieChunkStream* dtor_800DBB94(MovieChunkStream* self, s16 deleting) throw() {
-    if (self != NULL) {
-        __dla__FPv(self->rawBuffer);
-        self->rawBuffer = 0;
-        self->buffer = 0;
-        __dla__FPv(self->rawStaging);
-        self->rawStaging = 0;
-        self->stagingBuffer = 0;
-        __dla__FPv(self->nodePoolRaw);
-        self->bufferSize = 0;
-        self->highWater = 0;
-        self->writePos = 0;
-        self->_20 = 0;
-        self->_24 = 0;
-        self->freeListHead = 0;
-        self->activeNode = 0;
-        self->nodePoolRaw = 0;
-        fn_800D9CF4((int*)&self->audio, -1);
-        if (deleting > 0 && self != NULL) {
-            gMovieAllocCount--;
-            if (gMovieAllocCount == 0) {
-                ResetAllocTot();
-            }
-        }
-    }
-    return self;
+MovieChunkStream::~MovieChunkStream() {
+    Free();
 }
-#pragma dont_inline off
 #pragma cplusplus off
 
 MovieChunkStream* fn_800DBC64(register MovieChunkStream* p) {

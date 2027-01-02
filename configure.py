@@ -511,7 +511,10 @@ config.libs = [
             Object(Matching, "game/audio/mempool.c", cflags=cflags_demo),
             Object(NonMatching, "game/audio/adstream.c", cflags=cflags_demo),
             Object(Matching, "game/g3d/g3dpad.c", cflags=cflags_demo),
-            Object(NonMatching, "game/movie/movieplayer.cpp", cflags=cflags_demo),
+            # Only functions marked inline are expanded, see the note in the file.
+            Object(NonMatching, "game/movie/movieplayer.cpp",
+                   cflags=["-inline noauto" if flag == "-inline auto" else flag
+                           for flag in cflags_demo]),
             Object(NonMatching, "game/pb/pb_window.c", cflags=cflags_demo),
             Object(Matching, "game/g3d/g3dMath3D.cpp", cflags=cflags_demo),
             Object(Matching, "game/ps2/fakelib.c", cflags=cflags_demo),

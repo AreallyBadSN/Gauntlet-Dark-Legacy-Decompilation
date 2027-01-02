@@ -128,7 +128,7 @@ class LiveDecode(unittest.TestCase):
             self.assertIsInstance(record["relocations"], list)
 
     def test_movieplayer_decodes_and_its_EH_difference_is_now_visible(self):
-        """The defect the refusal hid: ours emits no payload relocations."""
+        """The defect the refusal hid: ours lacks payload relocations."""
         target, ours = self.records(MOVIE), self.records(MOVIE_OURS)
         target_relocs = {n: r["relocations"] for n, r in target.items()
                          if r["relocations"]}
@@ -139,8 +139,13 @@ class LiveDecode(unittest.TestCase):
             sorted(name for rows in target_relocs.values()
                    for _o, _k, name, _a in rows),
             ["__dl__FPv", "__dla__FPv", "__dt__15MoviePlayerBaseFv",
-             "dtor_800DBB94"])
-        self.assertEqual(ours_relocs, {})
+             "__dt__16MovieChunkStreamFv"])
+        # Two of the four are in our source since MoviePlayer and its audio
+        # state are real classes.
+        self.assertEqual(
+            sorted(name for rows in ours_relocs.values()
+                   for _o, _k, name, _a in rows),
+            ["__dl__FPv", "__dt__15MoviePlayerBaseFv"])
         self.assertTrue(
             em.compare_exception_records(target, ours)["changed"],
             "our movieplayer EH is not equal to the target's")
