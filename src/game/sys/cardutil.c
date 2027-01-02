@@ -7,23 +7,21 @@
  * and either return immediately or spin on VIWaitForRetrace until the worker
  * writes back a result. Address range 0x800DC180..0x800DD180.
  *
- * NOTE: NonMatching - cardDoWrite/cardDoLoad retain native instruction
- * differences. Their directory cache uses the GC-verified CardDirEntry view
- * below; all other handlers have exact native bodies and positional bindings.
+ * NOTE: NonMatching - only cardDoLoad is open: 257/257 instructions, 8 words
+ * differ (measured 2027-01-01). All 8 are one register swap in the forward
+ * icon loop: the target keeps the scaled index in r8 and the loaded time in
+ * r9, this source gives r9 and r8. The scaled index shares its register with
+ * the zero stored to dataOffset just before the loop, and the compiler numbers
+ * that pair too early. cardDoLoad still needs opt_propagation off; without it
+ * 20 words differ. Every other function is exact.
  * Function order follows the DOL (same-TU inlining depends on it).
- *
- * Native GC/1.2.5 measurement (2026-09-13): Write 263/263 instructions,
- * 25 differing words; Load 257/257, 10 words. Both reverse-animation loops
- * now match. Remaining differences are in entry/forward-loop register use
- * and Write's forward induction updates. Recheck after genuine source changes;
- * these measurements do not establish that compiler changes are required.
  */
 #include "types.h"
 
 /* --- dolphin/os --- */
 typedef struct OSMutex { u8 _[0x18]; } OSMutex;
 typedef struct OSCond { u8 _[0x08]; } OSCond;
-typedef struct OSThread { u8 _[0x318]; } OSThread;
+typedef struct OSThread { u8 _[0x310]; } OSThread;
 
 void OSInitMutex(OSMutex* m);
 void OSLockMutex(OSMutex* m);
@@ -107,9 +105,8 @@ enum {
     CARDCMD_QUIT = 8
 };
 
-/* control block @0x80321A70 (0x68 bytes). The thread / command server code
- * reaches it as &gCardBuf[0x310] instead of via the gCardMgr symbol, so the
- * whole control block is addressed off the gCardBuf base register. */
+/* control block @0x80321A70 (0x68 bytes). Functions that use several of its
+ * fields address it from the start of this file's .bss, which is gCardBuf. */
 typedef struct CardMgr {
     OSMutex mutex;        /* +0x00 primary lock */
     OSCond cond;          /* +0x18 command-ready condition */
@@ -148,17 +145,8 @@ typedef struct CardDirEntry {
     u8 _tail[0x1C];       /* 0x5B24 unresolved bytes to stride */
 } CardDirEntry;           /* 0x5B40 */
 
-/* gCardBuf-based overlay: the control block lives just past the work area. */
-typedef struct CardMgrBuf {
-    u8 _pad[0x310];
-    CardMgr mgr;
-} CardMgrBuf;
-
-static u8 gCardBuf[0x310]; /* @0x80321760 CARD work/scratch area */
+static OSThread gCardBuf; /* @0x80321760 worker thread, 0x310 bytes */
 static CardMgr gCardMgr;   /* @0x80321A70 */
-
-/* control block addressed off gCardBuf (keeps gCardBuf as the base register) */
-#define M (((CardMgrBuf*)gCardBuf)->mgr)
 
 /* handlers */
 static void* cardThreadMain(void* arg, s32 arg2, s32 arg3);
@@ -168,6 +156,9 @@ static s32 cardDoDelete(s32 chan, s32 fileNo);
 static s32 cardDoMount(s32 chan, void* workArea);
 static s32 cardSubmitCommand(s32 chan, s32 cmdType, s32 param1, void* param2, s32 param3);
 
+/* name made up: the expanded call explains the stack frame of cardExit */
+static inline s32 cardResult(void) { return gCardMgr.result; }
+
 /* 0x800DC180 */
 s32 cardInit(void) {
     return CARDInit();
@@ -175,15 +166,13 @@ s32 cardInit(void) {
 
 /* 0x800DC1A0 - post the quit command and wait for the worker to acknowledge */
 void cardExit(void) {
-    /* Unrecovered local storage: removal changes the native frame 24 -> 16. */
-    u8 unused[8];
     cardSubmitCommand(0, CARDCMD_QUIT, 0, NULL, 0);
     do {
         VIWaitForRetrace();
-    } while (gCardMgr.result == -1);
+    } while (cardResult() == -1);
 }
 
-static inline s32 cardDoRead(s32 chan, s32 fileNo, void* data, CardMgrBuf* card) {
+static inline s32 cardDoRead(s32 chan, s32 fileNo, void* data) {
     CARDStat stat;
     CARDFileInfo info;
     s32 res;
@@ -198,7 +187,7 @@ static inline s32 cardDoRead(s32 chan, s32 fileNo, void* data, CardMgrBuf* card)
         return res;
     }
     length = stat.length;
-    card->mgr.totalXfer = length;
+    gCardMgr.totalXfer = length;
     res = CARDRead(&info, data, length, 0);
     CARDClose(&info);
     return res;
@@ -208,15 +197,15 @@ static inline s32 cardDoRead(s32 chan, s32 fileNo, void* data, CardMgrBuf* card)
 void cardStart(void* stack, u32 stackSize, s32 priority) {
     /* Unrecovered local storage: removal changes the native frame 48 -> 40. */
     u8 unused[8];
-    OSInitMutex(&M.mutex);
-    OSInitMutex(&M.mutex2);
-    OSInitCond(&M.cond);
-    OSCreateThread((OSThread*)gCardBuf, (void* (*)(void*))cardThreadMain, NULL,
+    OSInitMutex(&gCardMgr.mutex);
+    OSInitMutex(&gCardMgr.mutex2);
+    OSInitCond(&gCardMgr.cond);
+    OSCreateThread(&gCardBuf, (void* (*)(void*))cardThreadMain, NULL,
                    stack, stackSize, priority, 1);
-    OSResumeThread((OSThread*)gCardBuf);
+    OSResumeThread(&gCardBuf);
     do {
         VIWaitForRetrace();
-    } while (M.result == -1);
+    } while (gCardMgr.result == -1);
 }
 
 static inline BOOL cardResultPending(s32 value, s32* result) {
@@ -241,7 +230,6 @@ s32 cardWaitResult(void) {
  * which is what places the locals at r1+20; only the first is used, and
  * OSCreateThread takes the address through a cast. */
 static void* cardThreadMain(void* arg, s32 arg2, s32 arg3) {
-    CardMgrBuf* card = (CardMgrBuf*)gCardBuf;
     OSMutex* mutex2;
     s32* command;
     BOOL quit;
@@ -254,23 +242,23 @@ static void* cardThreadMain(void* arg, s32 arg2, s32 arg3) {
     s32 cmdType, fileNo;
     (void)arg;
 
-    cond = &card->mgr.cond;
-    mutex2 = &card->mgr.mutex2;
-    freeFiles = &card->mgr.freeFiles;
-    freeBytes = &card->mgr.freeBytes;
-    command = &card->mgr.command;
+    cond = &gCardMgr.cond;
+    mutex2 = &gCardMgr.mutex2;
+    freeFiles = &gCardMgr.freeFiles;
+    freeBytes = &gCardMgr.freeBytes;
+    command = &gCardMgr.command;
     quit = FALSE;
 
     while (!quit) {
-        OSLockMutex(&card->mgr.mutex);
+        OSLockMutex(&gCardMgr.mutex);
         while (*command == -1) {
-            OSWaitCond(cond, &card->mgr.mutex);
+            OSWaitCond(cond, &gCardMgr.mutex);
         }
         chan = *command;
-        cmdType = card->mgr.cmdType;
-        fileNo = card->mgr.param1;
-        data = card->mgr.param2;
-        OSUnlockMutex(&card->mgr.mutex);
+        cmdType = gCardMgr.cmdType;
+        fileNo = gCardMgr.param1;
+        data = gCardMgr.param2;
+        OSUnlockMutex(&gCardMgr.mutex);
 
         switch (cmdType) {
         case CARDCMD_MOUNT:
@@ -278,16 +266,16 @@ static void* cardThreadMain(void* arg, s32 arg2, s32 arg3) {
             break;
         case CARDCMD_UNMOUNT:
             OSLockMutex(mutex2);
-            card->mgr.dirCount = 0;
+            gCardMgr.dirCount = 0;
             OSUnlockMutex(mutex2);
             res = CARDUnmount(chan);
             break;
         case CARDCMD_FORMAT: {
             s32 status;
             OSLockMutex(mutex2);
-            card->mgr.dirCount = 0;
+            gCardMgr.dirCount = 0;
             OSUnlockMutex(mutex2);
-            card->mgr.totalXfer = 0xA000;
+            gCardMgr.totalXfer = 0xA000;
             status = CARDFormat(chan);
             if (status == 0)
                 status = CARDFreeBlocks(chan, freeBytes, freeFiles);
@@ -301,7 +289,7 @@ static void* cardThreadMain(void* arg, s32 arg2, s32 arg3) {
             res = cardDoDelete(chan, fileNo);
             break;
         case CARDCMD_READ:
-            res = cardDoRead(chan, fileNo, data, card);
+            res = cardDoRead(chan, fileNo, data);
             break;
         case CARDCMD_WRITE:
             /* the WRITE command carries a CARDStat* in the param1 ("fileNo")
@@ -315,11 +303,11 @@ static void* cardThreadMain(void* arg, s32 arg2, s32 arg3) {
             break;
         }
 
-        OSLockMutex(&card->mgr.mutex);
-        card->mgr.result = res;
+        OSLockMutex(&gCardMgr.mutex);
+        gCardMgr.result = res;
         *command = -1;
         printf("Cardutilmainloop....\n");
-        OSUnlockMutex(&card->mgr.mutex);
+        OSUnlockMutex(&gCardMgr.mutex);
     }
     return NULL;
 }
@@ -333,53 +321,49 @@ s32 cardUnmount(s32 chan)                           { return cardSubmitCommand(c
 s32 cardMount(s32 chan, void* workArea, s32 arg3)   { return cardSubmitCommand(chan, CARDCMD_MOUNT, 0, workArea, arg3); }
 
 /* 0x800DC5F4 */
-s32 cardGetResult(void) { return gCardMgr.result; }
+s32 cardGetResult(void) { return cardResult(); }
 
 /* 0x800DC604 - post a command if the worker is idle, else return last result */
-#pragma opt_common_subs off
 static s32 cardSubmitCommand(s32 chan, s32 cmdType, s32 param1, void* param2, s32 param3) {
     s32 ret;
     s32* command;
     (void)param3;
-    OSLockMutex(&M.mutex);
-    if (*(command = &M.command) != -1) {
-        ret = M.result;
+    OSLockMutex(&gCardMgr.mutex);
+    if (*(command = &gCardMgr.command) != -1) {
+        ret = gCardMgr.result;
     } else {
         *command = chan;
-        M.cmdType = cmdType;
-        M.param1 = param1;
-        M.param2 = param2;
-        M.result = -1;
+        gCardMgr.cmdType = cmdType;
+        gCardMgr.param1 = param1;
+        gCardMgr.param2 = param2;
+        gCardMgr.result = -1;
         if (cmdType != CARDCMD_LOAD) {
-            M.xferBytes = CARDGetXferredBytes(chan);
+            gCardMgr.xferBytes = CARDGetXferredBytes(chan);
         }
         ret = 0;
-        OSSignalCond(&M.cond);
+        OSSignalCond(&gCardMgr.cond);
     }
-    OSUnlockMutex(&M.mutex);
+    OSUnlockMutex(&gCardMgr.mutex);
     return ret;
 }
-#pragma opt_common_subs reset
 
 /* 0x800DC6A4 - create/overwrite a save file (atomically, via a "~name" temp)
  * and refresh the in-RAM directory cache. `stat` describes the file, `data`
  * is the payload buffer (icon/banner/comment/save-data laid out per stat). */
 static s32 cardDoWrite(s32 chan, CARDStat* stat, void* data) {
     CARDFileInfo info;
+    s32 res;
     char name[0x21];
     char tmpName[0x21];
-    s32 reopened;
     s32 newFileNo;
     s32 existingFileNo;
-    s32 res;
-    u8* e;
-    u8* end;
-    int i;
+    CardDirEntry* e;
+    CardDirEntry* end;
+    s32 reopened;
 
     reopened = 0;
-    existingFileNo = 0;
     strncpy(name, stat->fileName, 0x20);
-    name[0x20] = existingFileNo;
+    name[0x20] = 0;
     if (strlen(name) >= 0x20) {
         return -12;
     }
@@ -388,7 +372,7 @@ static s32 cardDoWrite(s32 chan, CARDStat* stat, void* data) {
     }
     tmpName[0] = 0x7e;
     strncpy(tmpName + 1, stat->fileName, 0x1f);
-    tmpName[0x20] = existingFileNo;
+    tmpName[0x20] = 0;
 
     /* remember any pre-existing copy so we can delete it after the temp write */
     existingFileNo = -1;
@@ -397,9 +381,9 @@ static s32 cardDoWrite(s32 chan, CARDStat* stat, void* data) {
         CARDClose(&info);
     }
 
-    M.totalXfer = stat->length + 0x8000;
+    gCardMgr.totalXfer = stat->length + 0x8000;
     if (existingFileNo >= 0 && existingFileNo < 0x7f) {
-        M.totalXfer += 0x4000;
+        gCardMgr.totalXfer += 0x4000;
     }
 
     res = CARDCreate(chan, tmpName, stat->length, &info);
@@ -441,79 +425,73 @@ static s32 cardDoWrite(s32 chan, CARDStat* stat, void* data) {
         }
     }
 
-    if (M.dir == NULL) {
-        return CARDFreeBlocks(chan, &M.freeBytes, &M.freeFiles);
+    if (gCardMgr.dir == NULL) {
+        return CARDFreeBlocks(chan, &gCardMgr.freeBytes, &gCardMgr.freeFiles);
     }
 
-    OSLockMutex(&M.mutex2);
+    OSLockMutex(&gCardMgr.mutex2);
     if (existingFileNo == -1) {
-        e = (u8*)M.dir + M.dirCount * 0x5b40;
-        M.dirCount++;
+        e = (CardDirEntry*)gCardMgr.dir + gCardMgr.dirCount;
+        gCardMgr.dirCount++;
     } else {
-        end = (u8*)M.dir + M.dirCount * 0x5b40;
-        for (e = (u8*)M.dir; e < end; e += 0x5b40) {
-            if (*(s32*)(e + 0x5a40) == existingFileNo) {
+        end = (CardDirEntry*)gCardMgr.dir + gCardMgr.dirCount;
+        for (e = (CardDirEntry*)gCardMgr.dir; e < end; e++) {
+            if (e->fileNo == existingFileNo) {
                 break;
             }
         }
         if (e == end) {
-            M.dirCount++;
+            gCardMgr.dirCount++;
         }
     }
 
-    /* Keep the byte cursor's directory search above separate from this
-     * typed cache view. A whole-search typed cursor changes its native loop. */
-    {
-        CardDirEntry* entry = (CardDirEntry*)e;
-        memset(entry->comment, 0, 0x40);
-        if (stat->commentAddr <= stat->length - 0x40) {
-            memmove(entry->comment, (u8*)data + stat->commentAddr, 0x40);
-        }
-        entry->dataOffset = 0;
-        if (stat->bannerFormat != 0 || stat->iconFormat != 0) {
-            s32 ciCount;
-            s32 iconCount;
-
-            memmove(e, (u8*)data + stat->iconAddr, stat->offsetData - stat->iconAddr);
-            DCFlushRange(e, stat->offsetData - stat->iconAddr);
-
-            iconCount = 0;
-            ciCount = 0;
-            for (i = 0; i < 8; i++) {
-                s32 sp = (stat->iconSpeed >> (2 * i)) & 3;
-                if (sp == 0) {
-                    break;
-                }
-                entry->iconOffset[i] = entry->dataOffset;
-                entry->iconTlut[i] = ciCount;
-                entry->dataOffset += sp << 2;
-                if ((stat->iconFormat >> (2 * ciCount)) & 3) {
-                    ciCount++;
-                }
-                iconCount++;
-            }
-            if ((stat->bannerFormat & 4) == 4 && iconCount > 2) {
-                int k;
-                int count = iconCount - 2;
-                int dstIndex = i;
-                int srcIndex = count;
-
-                for (k = 0; k < count; k++) {
-                    s32 sp = (stat->iconSpeed >> (2 * srcIndex)) & 3;
-                    entry->iconOffset[dstIndex] = entry->dataOffset;
-                    entry->iconTlut[dstIndex] = entry->iconTlut[srcIndex];
-                    entry->dataOffset += sp << 2;
-                    srcIndex--;
-                    dstIndex++;
-                }
-            }
-        }
-
-        memcpy(&entry->stat, stat, 0x6c);
-        entry->fileNo = newFileNo;
-        OSUnlockMutex(&M.mutex2);
-        return CARDFreeBlocks(chan, &M.freeBytes, &M.freeFiles);
+    memset(e->comment, 0, 0x40);
+    if (stat->commentAddr <= stat->length - 0x40) {
+        memmove(e->comment, (u8*)data + stat->commentAddr, 0x40);
     }
+    e->dataOffset = 0;
+    if (stat->bannerFormat != 0 || stat->iconFormat != 0) {
+        int ciCount;
+        int i;
+        int iconCount;
+
+        memmove(e, (u8*)data + stat->iconAddr, stat->offsetData - stat->iconAddr);
+        DCFlushRange(e, stat->offsetData - stat->iconAddr);
+
+        for (i = 0, iconCount = 0, ciCount = 0; i < 8; i++) {
+            s32 sp = (stat->iconSpeed >> (2 * iconCount)) & 3;
+            if (sp == 0) {
+                break;
+            }
+            e->iconOffset[i] = e->dataOffset;
+            e->iconTlut[i] = ciCount;
+            e->dataOffset += sp << 2;
+            if ((stat->iconFormat >> (2 * ciCount)) & 3) {
+                ciCount++;
+            }
+            iconCount++;
+        }
+        if ((stat->bannerFormat & 4) == 4 && iconCount > 2) {
+            int k;
+            int count = iconCount - 2;
+            int dstIndex = i;
+            int srcIndex = count;
+
+            for (k = 0; k < count; k++) {
+                s32 sp = (stat->iconSpeed >> (2 * srcIndex)) & 3;
+                e->iconOffset[dstIndex] = e->dataOffset;
+                e->iconTlut[dstIndex] = e->iconTlut[srcIndex];
+                e->dataOffset += sp << 2;
+                srcIndex--;
+                dstIndex++;
+            }
+        }
+    }
+
+    memcpy(&e->stat, stat, 0x6c);
+    e->fileNo = newFileNo;
+    OSUnlockMutex(&gCardMgr.mutex2);
+    return CARDFreeBlocks(chan, &gCardMgr.freeBytes, &gCardMgr.freeFiles);
 }
 
 /* 0x800DCAC0 - (re)build the in-RAM directory: scan every CARD file, keep the
@@ -525,32 +503,30 @@ static s32 cardDoLoad(s32 chan, void* dirBuf) {
     char tmpName[0x24];
     char tmpTilde[0x24];
     u8* diskID;
-    s32 res;
-    s32 channel;
-    OSMutex* mutex2;
+    CardDirEntry* e;
     CardDirEntry* directory;
+    s32 res;
+    OSMutex* mutex2;
     s32* dirCount;
     s32 fileNo;
-    CardDirEntry* e;
 
-    channel = chan;
     directory = (CardDirEntry*)dirBuf;
     diskID = DVDGetCurrentDiskID();
-    mutex2 = &M.mutex2;
+    mutex2 = &gCardMgr.mutex2;
     res = 0;
     OSLockMutex(mutex2);
-    M.dir = directory;
-    dirCount = &M.dirCount;
+    gCardMgr.dir = directory;
+    dirCount = &gCardMgr.dirCount;
     *dirCount = res;
     OSUnlockMutex(mutex2);
-    if (dirBuf == NULL) {
+    if (directory == NULL) {
         return 0;
     }
-    memset(dirBuf, 0, 0x2d44c0);
+    memset(directory, 0, 0x2d44c0);
 
     for (fileNo = 0; fileNo < 0x7f; fileNo++) {
         e = directory + *dirCount;
-        if (CARDGetStatus(channel, fileNo, &e->stat) < 0) {
+        if (CARDGetStatus(chan, fileNo, &e->stat) < 0) {
             continue;
         }
         if (memcmp(e->stat.gameName, diskID, 4) != 0) {
@@ -567,13 +543,13 @@ static s32 cardDoLoad(s32 chan, void* dirBuf) {
             strncpy(tmpName, tmpTilde + 1, 0x20);
             tmpName[0x20] = 0;
             if (e->stat.commentAddr <= e->stat.length - 0x40 &&
-                CARDRename(channel, tmpTilde, tmpName) == 0) {
+                CARDRename(chan, tmpTilde, tmpName) == 0) {
                 fileNo--;
                 continue;
             }
-            res = CARDFastDelete(channel, fileNo);
+            res = CARDFastDelete(chan, fileNo);
             if (res >= 0) {
-                if ((res = CARDFreeBlocks(channel, &M.freeBytes, &M.freeFiles)) >= 0) {
+                if ((res = CARDFreeBlocks(chan, &gCardMgr.freeBytes, &gCardMgr.freeFiles)) >= 0) {
                     continue;
                 }
             }
@@ -584,7 +560,7 @@ static s32 cardDoLoad(s32 chan, void* dirBuf) {
         if (e->stat.commentAddr <= e->stat.length - 0x40) {
             s32 base;
             s32 len;
-            s32 t = CARDFastOpen(channel, fileNo, &info);
+            s32 t = CARDFastOpen(chan, fileNo, &info);
             if (t < 0) {
                 return t;
             }
@@ -601,14 +577,12 @@ static s32 cardDoLoad(s32 chan, void* dirBuf) {
 
         if ((e->stat.bannerFormat != 0 || e->stat.iconFormat != 0) &&
             e->stat.offsetData <= e->stat.length && e->stat.iconAddr < e->stat.offsetData) {
-            s32 ciCount;
+            int ciCount;
             int i;
-            s32 iconCount;
-            int fmtShift;
-            int spShift;
+            int iconCount;
             s32 base;
             s32 len;
-            s32 t = CARDFastOpen(channel, fileNo, &info);
+            s32 t = CARDFastOpen(chan, fileNo, &info);
             if (t < 0) {
                 return t;
             }
@@ -625,23 +599,19 @@ static s32 cardDoLoad(s32 chan, void* dirBuf) {
             e->dataOffset = 0;
             i = 0;
             iconCount = 0;
-            spShift = 0;
             ciCount = 0;
-            fmtShift = 0;
             for (; i < 8; i++) {
-                s32 sp = (e->stat.iconSpeed >> spShift) & 3;
+                s32 sp = (e->stat.iconSpeed >> (2 * iconCount)) & 3;
                 if (sp == 0) {
                     break;
                 }
                 e->iconOffset[i] = e->dataOffset;
                 e->iconTlut[i] = ciCount;
                 e->dataOffset += sp << 2;
-                if ((e->stat.iconFormat >> fmtShift) & 3) {
+                if ((e->stat.iconFormat >> (2 * ciCount)) & 3) {
                     ciCount++;
-                    fmtShift += 2;
                 }
                 iconCount++;
-                spShift += 2;
             }
             if ((e->stat.bannerFormat & 4) == 4 && iconCount > 2) {
                 int k;
@@ -673,49 +643,49 @@ static s32 cardDoLoad(s32 chan, void* dirBuf) {
  * directory cache, and refresh free space. */
 static s32 cardDoDelete(s32 chan, s32 fileNo) {
     s32 res;
-    u8* e;
+    CardDirEntry* e;
 
-    M.totalXfer = 0x4000;
+    gCardMgr.totalXfer = 0x4000;
     res = CARDFastDelete(chan, fileNo);
     if (res < 0) {
         return res;
     }
-    if (M.dir != NULL) {
-        for (e = (u8*)M.dir; e < (u8*)M.dir + M.dirCount * 0x5b40; e += 0x5b40) {
-            if (*(s32*)(e + 0x5a40) == fileNo) {
-                OSLockMutex(&M.mutex2);
-                memmove(e, e + 0x5b40,
-                        ((u8*)M.dir + M.dirCount * 0x5b40) - (e + 0x5b40));
-                M.dirCount--;
-                DCStoreRange(e, ((u8*)M.dir + M.dirCount * 0x5b40) - e);
-                OSUnlockMutex(&M.mutex2);
+    if (gCardMgr.dir != NULL) {
+        for (e = (CardDirEntry*)gCardMgr.dir; e < (CardDirEntry*)gCardMgr.dir + gCardMgr.dirCount; e++) {
+            if (e->fileNo == fileNo) {
+                OSLockMutex(&gCardMgr.mutex2);
+                memmove(e, e + 1,
+                        (u8*)((CardDirEntry*)gCardMgr.dir + gCardMgr.dirCount) - (u8*)(e + 1));
+                gCardMgr.dirCount--;
+                DCStoreRange(e, (u8*)((CardDirEntry*)gCardMgr.dir + gCardMgr.dirCount) - (u8*)e);
+                OSUnlockMutex(&gCardMgr.mutex2);
             }
         }
     }
-    return CARDFreeBlocks(chan, &M.freeBytes, &M.freeFiles);
+    return CARDFreeBlocks(chan, &gCardMgr.freeBytes, &gCardMgr.freeFiles);
 }
 
 /* 0x800DCFC0 - mount, decode the return code, cache free space */
 static s32 cardDoMount(s32 chan, void* workArea) {
     s32 res;
-    OSLockMutex(&M.mutex2);
-    M.dirCount = 0;
-    OSUnlockMutex(&M.mutex2);
-    M.freeFiles = 0;
-    M.freeBytes = 0;
-    M.totalXfer = 0xA000;
+    OSLockMutex(&gCardMgr.mutex2);
+    gCardMgr.dirCount = 0;
+    OSUnlockMutex(&gCardMgr.mutex2);
+    gCardMgr.freeFiles = 0;
+    gCardMgr.freeBytes = 0;
+    gCardMgr.totalXfer = 0xA000;
     res = CARDMount(chan, workArea, NULL);
     switch (res) {
     case -6:
     case 0: {
-        s32 t = CARDGetSectorSize(chan, (u32*)&M.totalBytes);
+        s32 t = CARDGetSectorSize(chan, (u32*)&gCardMgr.totalBytes);
         if (t < 0)
             return t;
         res = CARDCheck(chan);
         break;
     }
     case -13: {
-        s32 t = CARDGetSectorSize(chan, (u32*)&M.totalBytes);
+        s32 t = CARDGetSectorSize(chan, (u32*)&gCardMgr.totalBytes);
         if (t < 0)
             return t;
         break;
@@ -724,7 +694,7 @@ static s32 cardDoMount(s32 chan, void* workArea) {
         break;
     }
     if (res == 0)
-        res = CARDFreeBlocks(chan, &M.freeBytes, &M.freeFiles);
+        res = CARDFreeBlocks(chan, &gCardMgr.freeBytes, &gCardMgr.freeFiles);
     return res;
 }
 
