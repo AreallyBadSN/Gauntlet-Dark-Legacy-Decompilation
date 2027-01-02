@@ -1,20 +1,21 @@
 /*
- * dcs.c - Midway DCS (Digital Compression System) audio driver, GameCube port.
+ * DCS: the sound driver. It loads banks of sounds into ARAM, plays them on the
+ * AX voices, follows chains of samples and lowers the other voices while a
+ * loud one plays ("duck"). dcsdrv.c calls it with the commands of the game;
+ * the dcsAram functions are also used by game/sys/memcard.c.
  *
- * Text 0x800D1E04-0x800D4308.  The low-level sound driver: loads DCS sound
- * "banks" (VAG/BANK format), decodes/streams ADPCM samples into ARAM via the
- * AR queue (ARQ), and drives the GameCube AX voices through the sndvoice.c
- * layer.  Replaces the PS2/IOP SPU backend (DCS.OBJ/DCS_PS2.OBJ/BANK.OBJ on
- * the arcade/Xbox builds) with an AX/ARQ backend.  Debug strings tag the
- * module: "DCSERROR:", "BankReadHeader", "VagParseHeader NOT A VAG!",
- * "Duck nonzero -- resetting".
+ * Built with -inline auto,deferred: the compiler writes the functions in the
+ * reverse of the order they have here, which is the order of the Xbox build's
+ * BANK.OBJ. Most names come from the Xbox symbols, assigned by order, size and
+ * use. samplePlayOnVoice and SetChannelVolume are less certain: they differ
+ * from the Xbox in place and arguments.
  *
- * The ARAM helpers dcsAram* are also called cross-TU by game/sys/memcard.c
- * (save data is parked in the top of ARAM).
- *
- * NonMatching: partial reconstruction. The public ABI, bank query/reset,
- * load polling, ARAM transfer path, callbacks, and stream flag are translated;
- * the voice/bank decoding core is still linked from the extracted DOL.
+ * Made-up names: cheat_last, cheat_step, cheat_repeats, cheat_code,
+ * dcsSampleReq, dcsAramReq, the dcsAram functions, the callbacks, MemBlk,
+ * MemPool, the macros and the locals. gPadPools is a guess from its place
+ * beside the other values of BankInit. Locals that are set and never read
+ * (voices, samples, vpbs and the like) only fill stack places; what they
+ * really were is not known.
  */
 #include "types.h"
 #include "dolphin/ax.h"
@@ -47,1299 +48,198 @@ typedef struct ARQRequest {
     ARQCallback callback;
 } ARQRequest;
 
-typedef struct DcsBankData {
-    s32 handle;
-    s32 size;
-} DcsBankData;
-
-typedef struct DcsStream {
-    u8 _pad[28];
-    u32 oneShot;
-} DcsStream;
-
-/* GC pool nodes hold numeric byte addresses: ARAM is not CPU memory.
- * The Sample memSPU/memEE nodes are corroborated by BANK.OBJ, with GC
- * accesses confirming 16-byte nodes at +0 and +0x10 and a 0x4C stride. */
-typedef struct MemListNode {
-    u32 address;
+typedef struct MemBlk {
+    u32 addr;
     u32 size;
-    struct MemListNode* prev;
-    struct MemListNode* next;
-} MemListNode;
-typedef struct MemList MemList;
-typedef struct MemPoolLists MemPoolLists;
+    struct MemBlk* prev;
+    struct MemBlk* next;
+} MemBlk;
 
-typedef struct DcsSampleData {
-    MemListNode memSPU;   /* 0x00 ARAM allocation */
-    MemListNode memEE;    /* 0x10 staging RAM allocation */
-    u32 sampleRate;       /* 0x20 nonzero = slot in use */
-    u32 length;           /* 0x24 */
-    u16 coefficients[16]; /* 0x28 */
-    u16 predScale;        /* 0x48 */
-    u16 _pad4A;
-} DcsSampleData;
+typedef struct MemPool {
+    MemBlk* primary;
+    MemBlk* secondary;
+    s32 alignmentShift;
+} MemPool;
+
+typedef struct Sample {
+    MemBlk memSPU;
+    MemBlk memEE;
+    u32 pitchBase; /* 0: not in use */
+    u32 size;
+    u16 Coefficients[16];
+    u16 Pred_Scale;
+} Sample;
+
+typedef struct Bank {
+    s32 i; /* first chain */
+    s32 n; /* number of chains */
+} Bank;
+
+typedef struct Voice {
+    s16 vol;
+    s16 pan;
+    u16 duck;
+    u16 unused;
+    s32 pri;
+    s32 NextChainIndex;
+    Sample* sample;
+} Voice;
 
 typedef struct DcsVagExtraHeader {
     u32 words[24];
 } DcsVagExtraHeader;
 
-typedef struct DcsChannelInfo {
-    s16 volume;
-    s16 pan;
-    u16 duck;
-    u16 _pad06;
-    s32 priority;
-    s32 sample;
-    DcsSampleData* sampleData;
-} DcsChannelInfo;
+#define MAX_BANKS 16
+#define MAX_SAMPLES 2048
+#define MAX_CHAINS 2048
+#define MAX_CHAIN_LINKS 10240
+#define MAX_VOICES 12
 
 #define DCS_SWAP32(value)                                                     \
     (((value) << 24) | (((value) << 8) & 0x00FF0000) |                       \
      ((value) >> 24) | (((value) >> 8) & 0x0000FF00))
 
-extern u8 lbl_802F5F60[];
-extern DcsSampleData lbl_802C9F60[];
-extern s32 lbl_802C9ED8[];
-extern u16 lbl_802EFF5E[];
-extern u16 lbl_802F0F60[];
-typedef struct DcsData {
-    DcsBankData banks[16];        /* 0x00000 */
-    DcsSampleData samples[2048];  /* 0x00080, stride 0x4C */
-    u16 callStart[2048];          /* 0x26080 first-instr index per call */
-    u16 callInstr[10240];         /* 0x27080 call instruction stream */
-    u8 stagingPool[12];           /* 0x2C080 (lbl_802F5F60) */
-    DcsChannelInfo channels[12];  /* 0x2C08C (ch_info) */
-} DcsData;
-extern DcsData dcsBankData;
-extern DcsChannelInfo ch_info[12];
-extern AXVPB* sVoice[14];
-extern s32 lbl_80343FF8;
-extern s32 lbl_803451F8;
-extern s32 lbl_80345200;
-extern s32 lbl_8034520C;
-extern u32 lbl_80345214;
-extern s32 lbl_80345220;
-extern u32 lbl_80345234;
-extern s32 lbl_80345204;
-extern s32 lbl_80345224;
-extern u32 lbl_80345228;
-extern u32 lbl_8034522C;
-extern u32 lbl_80345230;
-extern u32 lbl_80129588[];
 extern int printf(const char* format, ...);
 extern int strncmp(const char* lhs, const char* rhs, u32 length);
 extern void* memcpy(void* dst, const void* src, u32 length);
+extern void* memmove(void* dst, const void* src, u32 length);
 extern u32 FileBufGet(void* file, void* destination, s32 length);
-extern s32 dcsResetPending;
-extern volatile u8 dcsSampleBusy;
-extern volatile u8 dcsAramBusy;
-extern ARQRequest dcsAramReq;
+extern void* FileBufStart(void* descriptor);
+extern s32 FileBufReopen(void* file);
+extern s32 FileBufClose(void* file);
+extern void FileBufAsync(void* file, s32 async);
 
-extern u32 pool_new(MemList* list);
-extern MemListNode* pool_alloc(MemPoolLists* pool, MemListNode* node);
-extern void pool_free(MemPoolLists* pool, MemListNode* node);
-extern s32 pool_dispose(MemPoolLists* pool, u32 address, u32 size, s32 alignment);
-extern s32 pool_dispose_and_alloc(MemPoolLists* pool, MemListNode* node, s32 size);
-extern s32 pool_alloc_at(MemPoolLists* pool, MemListNode* node, s32 size, u32 address);
-extern ARQRequest dcsSampleReq;
-extern u32 BytesFree(void);
-extern void* AllocHiMem(); /* K&R: dcsReadVags passes 1 arg, others 2 */
-extern s32 lbl_80345208;
+extern u32 pool_new(MemPool* pool);
+extern MemBlk* pool_alloc(MemPool* pool, MemBlk* node);
+extern void pool_free(MemPool* pool, MemBlk* node);
+extern s32 pool_dispose(MemPool* pool, u32 address, u32 size, s32 alignment);
+extern s32 pool_dispose_and_alloc(MemPool* pool, MemBlk* node, s32 size);
+extern s32 pool_alloc_at(MemPool* pool, MemBlk* node, s32 size, u32 address);
+extern s32 pool_garbage_collect(MemPool* pool, s32 (*gapCallback)());
+extern void listVerifyHook(void);
 extern void dcsMemLockTag(s32 slot, u32 tag);
-extern s32 dcsMemLock(); /* K&R: update_chinfo retains its tag in r3 */
+extern s32 dcsMemLock();
 extern s32 dcsMemUnlock(s32 channel);
+
+extern u32 BytesFree(void);
+extern void* AllocHiMem();
 extern void ResetAllocTot(void);
 extern void DCFlushRange(void* address, u32 length);
 extern void DCInvalidateRange(void* address, u32 length);
 extern void ARQPostRequest(ARQRequest* request, u32 owner, u32 type,
                            u32 priority, u32 source, u32 destination,
                            u32 length, ARQCallback callback);
-extern void* FileBufStart(void* descriptor);
-extern s32 FileBufReopen(void* file);
-extern s32 FileBufClose(void* file);
 
-s32 dcsVoiceStart(u32 sample, s32 volumePan, s32 priority);
-s32 BankReadHeader(void* file, u32* header);
-void dcsSetStreamFlag(DcsStream* stream, s32 looping);
-s32 dcsReadCalls(void* file, u32* header);
-s32 dcsReadVags(void* file, u32* header);
-s32 dcsBankCheckSamples(int start, int shift);
-s32 dcsSampleUpload(void* state, u32 uploadArg);
-s32 BankParseHeader(u32* header, s32* byteSwapped, u32* version);
-s32 dcsSampleStream();
-extern s32 pool_garbage_collect(void* pool, s32 (*gapCallback)());
-extern void* memmove(void* dst, const void* src, u32 length);
-s32 VagParseHeader(void* file, u32* header, DcsSampleData* sample);
-extern void listVerifyHook(void);
-extern s32 lbl_80345218;      /* free-sample-slot scan cursor */
-extern s32 lbl_803451FC;      /* high-water sample index */
-
-/* 0x800D1E04  trigger/refresh a channel; -> dcsVoiceStart */
-void dcsChannelPlay(s32 value) {
-    if (value != lbl_80345228) {
-        lbl_80345230 = 0;
-        lbl_80345228 = value;
-        if ((value & 0xfdc0000) != 0 || lbl_8034522C == 15) {
-            lbl_8034522C = 0;
-        } else if ((value & 0xf0f00000) == lbl_80129588[lbl_8034522C]) {
-            lbl_8034522C++;
-        }
-    } else {
-        if (++lbl_80345230 > 15) {
-            if (lbl_8034522C == 15) {
-                lbl_80345214 = (u32)__cntlzw(lbl_80345214) >> 5;
-                dcsVoiceStart(0x1001, 0x7f7f, 0xff);
-            }
-            lbl_8034522C = 0;
-            lbl_80345230 = 0;
-        }
-    }
-}
-
-/* The Xbox BANK.OBJ retains voiceDuck(int). Reconstruct the shared ducking
- * operation before inlining it into the GC channel update; flattening this
- * loop loses stock MWCC's native zero-copy and scheduling shape. */
-static inline s32 voiceDuck(s32 duck) {
-    s32 adjustment;
-    s32 i;
-
-    adjustment = (duck * lbl_80343FF8) >> 8;
-    lbl_8034520C += adjustment;
-    for (i = 0; i < 12; i++) {
-        if (dcsVoiceInUse(i)) {
-            ch_info[i].volume -= adjustment;
-            dcsVoiceUpdate(i);
-        }
-    }
-    return 0;
-}
-
-/* 0x800D1ED0  recompute per-channel voice state each tick */
-s32 update_chinfo(u32 channels) {
-    u8 unused[8];
-    s32 channel = 0;
-    s32 channelMask;
-
-    channelMask = channels & 0xFFF;
-    dcsMemLockTag(0, channelMask);
-    dcsMemLock(channelMask);
-    while (channelMask != 0) {
-        if ((channelMask & 1) != 0) {
-            if (ch_info[channel].duck != 0) {
-                voiceDuck(-(s32)ch_info[channel].duck);
-                ch_info[channel].duck = 0;
-            }
-            ch_info[channel].sample = -1;
-            lbl_80345234 &= ~(1 << channel);
-            AXSetVoiceState(sVoice[channel], 0);
-        }
-        channel++;
-        if (channel >= 12) {
-            break;
-        }
-        channelMask >>= 1;
-    }
-    return 0;
-}
-
-/* Send one channel's volume and pan to its AX voice. The helper is inferred
- * from its two inlined copies below; its name is ours. */
-static inline void dcsVoiceApply(s32 channel) {
-    DcsChannelInfo* info = &ch_info[channel];
-    s32 volume = info->volume;
-    u16 master;
-    u16 excess;
-    AXVPB** voiceSlot;
-
-    if (volume < 0) {
-        volume = 0;
-    }
-    master = excess = volume * 0x3FFF / 0xFF;
-    if (master > 0x3FFF) {
-        excess -= 0x3FFF - master;
-        master = 0x3FFF;
-    }
-    if (excess > 0x3FFF) {
-        master -= 0x3FFF - excess;
-    }
-
-    voiceSlot = &sVoice[channel];
-    sndVoiceSetVolume(
-        *voiceSlot, __abs(0x100 - ((info->pan + 0x100) & 0x1FF)) >> 1);
-    sndVoiceSetPan(
-        *voiceSlot, __abs(0x100 - ((info->pan + 0x180) & 0x1FF)) >> 1);
-    dcsVoiceSetMaster(channel, master, master);
-}
-
-/* 0x800D1FFC  push volume/pan to a channel voice */
-s32 dcsChannelSetVolPan(u32 channels, s16 pan) {
-    s32 channel;
-    s32 mask;
-
-    mask = channels & 0xFFF;
-    channel = 0;
-    while (mask != 0) {
-        if ((mask & 1) != 0) {
-            DcsChannelInfo* info = &ch_info[channel];
-            s16* currentPan;
-            s16 delta;
-
-            currentPan = &info->pan;
-            delta = pan - *currentPan;
-
-            if (delta != 0) {
-                if (delta > 0x100) {
-                    delta -= 0x200;
-                }
-                if (delta < -0x100) {
-                    delta += 0x200;
-                }
-                if (delta != 0) {
-                    if (delta < -8) {
-                        delta = -8;
-                    }
-                    if (delta > 8) {
-                        delta = 8;
-                    }
-                    *currentPan += delta;
-                    if (*currentPan > 0x1FF) {
-                        *currentPan -= 0x400;
-                    }
-                    if (*currentPan < -0x200) {
-                        *currentPan += 0x400;
-                    }
-
-                    dcsVoiceApply(channel);
-                }
-            }
-        }
-        mask >>= 1;
-        channel++;
-    }
-    return 0;
-}
-
-/* 0x800D21B4  volume/pan variant */
-s32 dcsChannelSetVolPan2(s32 channels, s32 volume) {
-    DcsChannelInfo* info;
-    s32 channel;
-    s32 desired;
-    s32 mask;
-    s32 delta;
-    u8 unused[8];
-
-    mask = channels & 0xFFF;
-    channel = 0;
-    desired = volume - lbl_8034520C;
-    while (mask != 0) {
-        info = &ch_info[channel];
-        delta = desired - info->volume;
-
-        if ((mask & 1) != 0 && delta != 0) {
-            if (delta < -8) {
-                delta = -8;
-            }
-            if (delta > 8) {
-                delta = 8;
-            }
-            info->volume += delta;
-
-            dcsVoiceApply(channel);
-        }
-        mask >>= 1;
-        channel++;
-    }
-    return 0;
-}
-
-/* 0x800D2314  reset the sample allocator (-> pool_new) */
-void dcsAllocReset(s32* high, s32* current, s32* low) {
-    *high = pool_new((MemList*)lbl_802F5F60);
-}
-
-/* 0x800D2350  look up bank handle/size in dcsBankData */
-s32 dcsBankQuery(s32 bank, s32* handle, s32* size) {
-    s32 result = 1;
-    s32 index = bank - 1;
-
-    if (bank != 0) {
-        *handle = (index + result) * 0x1000 + result;
-        *size = dcsBankData.banks[index].size;
-    } else {
-        *handle = 0;
-        *size = 0;
-        result = 0;
-    }
-    return result;
-}
-
-/* 0x800D23A0  start playback on a channel */
-s32 dcsVoiceStart(u32 sample, s32 volumePan, s32 priority) {
-    s32 channel = -1;
-    DcsData* data = &dcsBankData;
-    s32 bank = (s32)sample >> 12;
-    s32 callIndex =
-        (sample & 0xFFF) + data->banks[bank - 1].handle;
-    s32 i;
-    s32 adjustment;
-    u16* params;
-
-    if (callIndex > 0 && callIndex <= lbl_80345200) {
-        /* These tables are contiguous within the DCS backing store. */
-        u8* tableBase = (u8*)data + 0x20000;
-        u8* endBase = tableBase + 0x5000;
-        u8* callStart = tableBase + callIndex * 2;
-        u16 sequence;
-        u16* call;
-        u16* end;
-        sequence = *(u16*)(callStart += 0x607E);
-        call = (u16*)(tableBase + 0x7080) + sequence;
-        end = (u16*)(endBase + 0x7080);
-
-        for (; call < end; call++) {
-            if ((*call & 0x8000) != 0) {
-                break;
-            }
-        }
-        params = call + 1;
-        channel = dcsVoicePlay(priority);
-        if (channel >= 0) {
-            DcsChannelInfo* infos = data->channels;
-            u16* duck = &infos[channel].duck;
-            s32* sampleSlot = &infos[channel].sample;
-
-            infos[channel].volume =
-                ((volumePan >> 16) * params[0]) / 0x7F - lbl_8034520C;
-            infos[channel].pan = (u16)volumePan;
-            *duck = 0;
-            infos[channel].priority = ((u32)priority << 16) | params[2];
-            infos[channel].sample = -1;
-            if (params[1] != 0) {
-                adjustment = params[1] * lbl_80343FF8;
-                adjustment >>= 8;
-                lbl_8034520C += adjustment;
-                for (i = 0; i < 12; i++) {
-                    if (dcsVoiceInUse(i)) {
-                        infos[i].volume -= adjustment;
-                        dcsVoiceUpdate(i);
-                    }
-                }
-            }
-            *duck = params[1];
-            *sampleSlot = *(u16*)callStart;
-            dcsVoiceSetupAdpcm(channel);
-        }
-    }
-    return channel;
-}
-
-/* 0x800D2534  poll: any bank/stream still loading? */
-s32 AudioStillLoading(void) {
-    s32 loading;
-
-    while ((loading = lbl_803451F8) != 0) {
-        AudioQueUpdate(loading);
-    }
-    return 1;
-}
-
-/* 0x800D2568  wrapper -> AudioQueUpdate */
-void dcsQuePoll(void) {
-    AudioQueUpdate(lbl_803451F8);
-}
-
-/* 0x800D258C  unload a bank: free its samples, compact the call tables */
-s32 AudioQueUpdate(s32 bank) {
-    s32 result = 0;
-    DcsData* d = &dcsBankData;
-    s32* sizePtr;
-    DcsBankData* entry;
-    s32 bankIndex;
-    s32 size;
-    s32 handle;
-    s32 endCall;
-    s32 firstInstr;
-    s32 endInstr;
-    s32 removedInstr;
-    s32 i;
-    s32 c;
-    s32 n;
-    s32 sampleIndex;
-    DcsSampleData* sample;
-    u16* instruction;
-    u8* instructionHigh;
-
-    update_chinfo(0xFFF);
-    if (lbl_8034520C != 0) {
-        printf("DCSERROR: ");
-        printf("Duck nonzero (%d) -- resetting\n", lbl_8034520C);
-        lbl_8034520C = 0;
-    }
-    if (bank - 1 < 0 || bank - 1 >= 16) {
-        return -1;
-    }
-
-    bankIndex = bank - 1;
-    sizePtr = (s32*)&d->banks[bankIndex];
-    size = *++sizePtr;
-    if (size != 0) {
-        entry = &d->banks[bankIndex];
-        handle = entry->handle;
-        endCall = handle + size;
-        firstInstr = d->callStart[handle];
-        if (endCall < lbl_80345200) {
-            endInstr = d->callStart[endCall];
-        } else {
-            endInstr = lbl_80345204;
-        }
-        removedInstr = endInstr - firstInstr;
-        instructionHigh = (u8*)d->callStart - 0x6080;
-        for (i = firstInstr; i < endInstr; i++) {
-            u8* instructionOffset =
-                instructionHigh + i * sizeof(u16);
-            sampleIndex = *(u16*)(instructionOffset + 0x7080) & 0xFFF;
-            instruction = (u16*)(instructionOffset + 0x7080);
-            if (sampleIndex >= 0 && sampleIndex < 0x800) {
-                sample = &d->samples[sampleIndex];
-                if (sample->sampleRate != 0) {
-                    if (sample->memSPU.address != 0) {
-                        pool_alloc((MemPoolLists*)&d->callInstr[10240], &sample->memSPU);
-                    }
-                    sample->sampleRate = 0;
-                    sample->predScale = 0;
-                }
-                if (lbl_80345218 > sampleIndex) {
-                    lbl_80345218 = sampleIndex;
-                }
-            }
-            if ((*instruction & 0x8000) != 0) {
-                i += 3;
-            }
-        }
-
-        while ((i = lbl_803451FC) > 0) {
-            if (d->samples[i - 1].sampleRate != 0) {
-                break;
-            }
-            lbl_803451FC--;
-        }
-        if (endInstr < lbl_80345204) {
-            memmove(&d->callInstr[firstInstr], &d->callInstr[endInstr],
-                    (lbl_80345204 - endInstr) * sizeof(u16));
-        }
-        lbl_80345204 -= removedInstr;
-        {
-            u8* callBase = (u8*)d + 0x20000;
-            s32 sourceOffset = endCall * sizeof(u16);
-            u8* sourceBase;
-            u8* destinationBase;
-
-            for (c = endCall; c < lbl_80345200;
-                 c++, sourceOffset += sizeof(u16)) {
-                sourceBase = callBase;
-                sourceBase += sourceOffset;
-                destinationBase = callBase;
-                destinationBase += (c - size) * sizeof(u16);
-                *(u16*)(destinationBase + 0x6080) =
-                    *(u16*)(sourceBase + 0x6080) - removedInstr;
-            }
-        }
-        *(volatile s32*)&lbl_80345200 -= size;
-        entry->handle = 0;
-        *sizePtr = 0;
-
-        for (c = 0, n = lbl_803451F8; n > 0; c++, n--) {
-            if (d->banks[c].handle > handle) {
-                d->banks[c].handle -= size;
-            }
-        }
-        while ((i = lbl_803451F8) > 0) {
-            if (d->banks[i - 1].size != 0) {
-                break;
-            }
-            lbl_803451F8--;
-        }
-        result = 1;
-    }
-
-    pool_garbage_collect((u8*)d + 0x2C080, dcsSampleStream);
-    return result;
-}
-
-/* 0x800D285C  open file, read bank header/calls/vags */
-s32 dcsBankLoad(void* bank, s32 mode) {
-    DcsData* data = &dcsBankData;
-    DcsBankData* table = data->banks;
-    s32 bankNumber = 0;
-    s32 error = 0;
-    u32 header[5];
-    void* file;
-
-    mode = lbl_80345200;
-    file = FileBufStart(bank);
-    if (file != NULL) {
-        if (FileBufReopen(file) != 0) {
-            DcsBankData* entry;
-            s32 slot;
-            s32 count;
-            s32 offset;
-
-            dcsSetStreamFlag((DcsStream*)file, 0);
-            error = BankReadHeader(file, header);
-            if (error == 0) {
-                error = dcsReadCalls(file, header);
-            }
-            if (error == 0) {
-                slot = 0;
-                offset = slot;
-                for (count = 0; count < 16; count++) {
-                    entry = (DcsBankData*)((u8*)table + offset);
-                    if (entry->handle == 0 && entry->size == 0) {
-                        break;
-                    }
-                    slot++;
-                    offset += sizeof(DcsBankData);
-                }
-                if (lbl_803451F8 <= slot) {
-                    lbl_803451F8 = slot + 1;
-                }
-                entry = &table[slot];
-                entry->size = lbl_80345200 - mode;
-                if (entry->size == 0) {
-                    error = 1;
-                } else {
-                    entry->handle = mode;
-                    lbl_80345224 = data->callStart[mode];
-                    bankNumber = (s32)(entry - table) + 1;
-                    error = dcsReadVags(file, header);
-                    if (error != 0) {
-                        AudioQueUpdate(bankNumber);
-                    }
-                }
-            }
-        }
-        FileBufClose(file);
-    }
-    if (dcsResetPending != 0) {
-        bankNumber = -2;
-    } else if (error != 0) {
-        bankNumber = -1;
-    }
-    dcsResetPending = 0;
-    return bankNumber;
-}
-
-/* 0x800D29D4  set dcsResetPending */
-void dcsRequestReset(void) {
-    dcsResetPending = 1;
-}
-
-/* 0x800D29E0  free a loaded bank (-> pool_dispose) */
-s32 dcsBankUnload(void* bank) {
-    u32* p = (u32*)bank;
-    s32 i;
-
-    if (p[0] != 0) {
-        pool_dispose((MemPoolLists*)lbl_802F5F60, p[0], p[1], 0x40);
-    }
-    lbl_80345208 = 0;
-    lbl_80343FF8 = p[7];
-    lbl_8034520C = 0;
-    dcsResetPending = 0;
-    for (i = 0; i < 12; i++) {
-        ch_info[i].sample = -1;
-    }
-    return 0;
-}
-
-/* Index of the next unused sample slot, or -1. The name is made up. */
-static inline s32 dcsFindFreeSample(void) {
-    if (lbl_80345218 >= 2048) {
-        return -1;
-    }
-    while (dcsBankData.samples[lbl_80345218].sampleRate != 0) {
-        if (++lbl_80345218 >= 2048) {
-            return -1;
-        }
-    }
-    return lbl_80345218;
-}
-
-/* 0x800D2A68  read VAG sample table, upload to ARAM (readVags) */
-s32 dcsReadVags(void* file, u32* header) {
-    DcsData* data = &dcsBankData;
-    s32 slot;
-    DcsSampleData* smp;
-    s32 error;
-    s32 remaining;
-    s32 prevEnd;
-    MemListNode* node;
-    u32 aligned;
-    s32 length;
-    u32 buf[12];
-    u8 unused[4];
-
-    error = 0;
-    prevEnd = 0;
-    remaining = header[4];
-
-    while (remaining-- != 0) {
-        if (FileBufGet(file, buf, 48) != 48) {
-            break;
-        }
-
-        slot = dcsFindFreeSample();
-        if (slot < 0) {
-            error = 1;
-            break;
-        }
-
-        smp = &dcsBankData.samples[slot];
-        if (smp->memSPU.address != 0 || smp->memEE.address != 0) {
-            printf("DCSFATAL: ");
-            printf("OVERWRITE existing SAMPLE (%d)\n", slot);
-            listVerifyHook();
-        }
-
-        if (VagParseHeader(file, buf, smp) < 0) {
-            goto parse_error;
-        }
-        length = smp->length;
-        if ((s32)BytesFree() < (s32)(aligned = (length + 63) & ~63)) {
-            goto room_error;
-        }
-        smp->memEE.address = (u32)AllocHiMem(aligned);
-        node = &smp->memEE;
-        smp->memEE.size = aligned;
-        smp->memEE.prev = node;
-        smp->memEE.next = node;
-        memset((void*)smp->memEE.address, 0, aligned);
-        if (length == (s32)FileBufGet(file, (void*)smp->memEE.address, length)) {
-            dcsSampleUpload(node, 0);
-            smp->memEE.address = 0;
-            smp->memEE.size = 0;
-            if (lbl_803451FC <= slot) {
-                lbl_803451FC = slot + 1;
-            }
-        } else {
-            error = 1;
-        }
-        ResetAllocTot();
-        goto read_done;
-room_error:
-        error = 1;
-        goto read_done;
-parse_error:
-        error = 1;
-read_done:
-
-        if (error != 0 || dcsResetPending != 0) {
-            if (slot >= 0 && slot < 2048) {
-                if (smp->sampleRate != 0) {
-                    if (smp->memSPU.address != 0) {
-                        pool_alloc((MemPoolLists*)data->stagingPool, &smp->memSPU);
-                    }
-                    smp->sampleRate = 0;
-                    smp->predScale = 0;
-                }
-                if (lbl_80345218 > slot) {
-                    lbl_80345218 = slot;
-                }
-            }
-            dcsBankCheckSamples(prevEnd, 0);
-            break;
-        }
-
-        if (slot != prevEnd) {
-            dcsBankCheckSamples(prevEnd, slot - prevEnd);
-        }
-        prevEnd = slot + 1;
-    }
-
-    if (remaining > 0) {
-        printf("DCSERROR: ");
-        printf("%d samples read OK -- %d PUNTED\n", header[4] - remaining, remaining);
-    }
-    return error;
-}
-
-/* 0x800D2CEC  read the bank call list (readCalls) */
-s32 dcsReadCalls(void* file, u32* header) {
-    s32 count;
-    u8* data = (u8*)&dcsBankData;
-    s32 result = 1;
-    s32 swap;
-    s32 fmt;
-    u16* dst;
-    u16* end;
-    u32* src;
-    s32 half;
-    s32 i;
-    s32 instruction;
-
-    if (BankParseHeader(header, &swap, (u32*)&fmt) >= 0) {
-        result = 0;
-        dst = (u16*)(data + 0x27080) + lbl_80345204;
-        count = header[3];
-        switch (fmt) {
-        case 256:
-            if (((u32)dst & 3) != 0) {
-                src = (u32*)((u8*)dst + 2);
-            } else {
-                src = (u32*)dst;
-            }
-            if ((s32)header[1] != (s32)FileBufGet(file, src, header[1])) {
-                printf("DCSERROR: ");
-                printf("BANK End of file in CALL list\n");
-                result = 1;
-                goto done;
-            }
-            end = &((u16*)(data + 0x27080))[lbl_80345204 +
-                                                   (s32)header[1] / 4];
-            for (; count != 0; count--) {
-                if (lbl_80345200 >= 2048) {
-                    printf("DCSERROR: ");
-                    printf("BANK max call index exceeded\n");
-                    goto done;
-                }
-                instruction = lbl_80345204;
-                ((u16*)(data + 0x26080))[lbl_80345200] = instruction;
-                if (instruction + 4 > 10240) {
-                    printf("DCSERROR: ");
-                    printf("BANK max call instructions exceeded\n");
-                    goto done;
-                }
-                if (dst > end) {
-                    printf("DCSERROR: ");
-                    printf("BANK nCall exceeds size\n");
-                    goto done;
-                }
-                if (swap != 0) {
-                    src[0] = DCS_SWAP32(src[0]);
-                    src[1] = DCS_SWAP32(src[1]);
-                    src[2] = DCS_SWAP32(src[2]);
-                    src[3] = DCS_SWAP32(src[3]);
-                }
-                *dst++ = (u16)src[0] | 0x8000;
-                *dst++ = (u16)src[1];
-                *dst++ = (u16)src[3];
-                *dst++ = ((s32)src[2] != 0 ? 0x8000 : 0) | 0x7F;
-                src += 4;
-                lbl_80345204 = lbl_80345204 + 4;
-                lbl_80345200 = lbl_80345200 + 1;
-            }
-            break;
-        default:
-            if ((s32)header[1] != (s32)FileBufGet(file, dst, header[1])) {
-                printf("DCSERROR: ");
-                printf("BANK End of file in CALL list\n");
-                result = 1;
-                goto done;
-            }
-            half = (s32)header[1] / 2;
-            end = &((u16*)(data + 0x27080))[lbl_80345204 + half];
-            if (swap != 0) {
-                for (i = half - 1; i >= 0; i--) {
-                    dst[i] = (u16)((((u16)dst[i] & 0xFF) << 8) |
-                                   (((u16)dst[i] >> 8) & 0xFF));
-                }
-            }
-            for (; count != 0; count--) {
-                if (lbl_80345200 >= 2048) {
-                    printf("DCSERROR: ");
-                    printf("BANK max call index exceeded\n");
-                    goto done;
-                }
-                ((u16*)(data + 0x26080))[lbl_80345200] = lbl_80345204;
-                for (;;) {
-                    if (lbl_80345204 + 3 >= 10240) {
-                        printf("DCSERROR: ");
-                        printf("BANK max call instructions exceeded\n");
-                        goto done;
-                    }
-                    if (dst > end) {
-                        printf("DCSERROR: ");
-                        printf("BANK nCall exceeds size\n");
-                        goto done;
-                    }
-                    lbl_80345204 = lbl_80345204 + 1;
-                    if ((*dst++ & 0x8000) != 0) {
-                        break;
-                    }
-                }
-                lbl_80345204 = lbl_80345204 + 3;
-                dst += 3;
-                lbl_80345200 = lbl_80345200 + 1;
-            }
-            break;
-        }
-        if (dst != end) {
-            printf("DCSERROR: ");
-            printf("BANK call list size mismatches header\n");
-        }
-    }
-done:
-    return result;
-}
-
-/* 0x800D30B4  validate sample indices (callFixup) */
-s32 dcsBankCheckSamples(int param_9, int param_10) {
-    u16* puVar4;
-    int iVar5;
-
-    for (iVar5 = lbl_80345224; iVar5 < lbl_80345204; iVar5++) {
-        puVar4 = &lbl_802F0F60[iVar5];
-        if ((int)(*puVar4 & 0xfff) >= param_9) {
-            if ((int)((*puVar4 & 0xfff) + param_10) > 0xfff) {
-                printf("DCSERROR: ");
-                printf("BANK max sample index exceeded\n");
-                param_10 = 0;
-            }
-            if (param_10 == 0) {
-                *puVar4 |= 0xfff;
-            } else {
-                *puVar4 += param_10;
-            }
-        }
-        if ((*puVar4 & 0x8000) != 0) {
-            iVar5 += 3;
-        }
-    }
-    return 0;
-}
-
-/* 0x800D3184  service the channel queue */
-void dcsServiceQueue(void) {
-    s32 channel;
-
-    for (channel = 0; channel < 12; channel++) {
-        if ((lbl_80345234 & (1 << channel)) != 0) {
-            AXPBADDR* addr = &sVoice[channel]->pb.addr;
-            u32 end = ((u32)addr->endAddressHi << 16) + addr->endAddressLo;
-            u32 current =
-                ((u32)addr->currentAddressHi << 16) + addr->currentAddressLo;
-
-            if (end - current < 0xC0) {
-                dcsVoiceSetupAdpcm(channel);
-            }
-        }
-    }
-}
-
-/* 0x800D321C  assign+start a voice for a sample */
-s32 dcsVoicePlay(s32 priority) {
-    DcsData* d = &dcsBankData;
-    s32 first = lbl_80345220;
-    s32 bestPriority = -1;
-    s32 replace = 1;
-    s32 selected = -1;
-    s32 channel;
-    s32 adjustment;
-    s32 inUse;
-    s32 channelOffset;
-    DcsChannelInfo* info;
-
-    do {
-        channel = lbl_80345220;
-        channelOffset = channel * sizeof(DcsChannelInfo);
-        info = (DcsChannelInfo*)((u8*)d->channels + channelOffset);
-        inUse = 0;
-        if (info->sample >= 0 || info->duck != 0) {
-            inUse = 1;
-        } else if (sVoice[channel]->pb.state != 0) {
-            inUse = 1;
-        }
-        if (!inUse) {
-            selected = channel;
-            replace = 0;
-            break;
-        }
-
-        if (bestPriority < info->priority) {
-            bestPriority = info->priority;
-            if (bestPriority <= priority) {
-                selected = channel;
-            }
-        }
-
-        if (++lbl_80345220 >= 12) {
-            lbl_80345220 = 0;
-        }
-    } while (lbl_80345220 != first);
-
-    if (selected >= 0 && replace) {
-        dcsMemUnlock(selected);
-        lbl_80345234 &= ~(1 << lbl_80345220);
-        channelOffset = selected * sizeof(DcsChannelInfo);
-        info = (DcsChannelInfo*)((u8*)d->channels + channelOffset);
-        if (info->duck != 0) {
-            adjustment = -(s32)info->duck * lbl_80343FF8;
-            adjustment >>= 8;
-            lbl_8034520C += adjustment;
-            for (channel = 0, channelOffset = 0; channel < 12;
-                 channel++, channelOffset += sizeof(DcsChannelInfo)) {
-                if (dcsVoiceInUse(channel)) {
-                    info = (DcsChannelInfo*)((u8*)d->channels + channelOffset);
-                    info->volume -= adjustment;
-                    dcsVoiceUpdate(channel);
-                }
-            }
-        }
-    }
-    return selected;
-}
-
-/* 0x800D33B8  configure AX ADPCM voice for a sample */
-s32 dcsVoiceSetupAdpcm(s32 channel) {
-    DcsData* d = &dcsBankData;
-    s32 channel_offset = channel * sizeof(DcsChannelInfo);
-    s32* sample_slot = (s32*)((u8*)d + channel_offset + 0x2C098);
-    s32 sample = *sample_slot;
-    s32 adjustment;
-    s32 i;
-
-    *sample_slot = -1;
-    if (sample < 0) {
-        u16* duck_slot =
-            &((DcsChannelInfo*)((u8*)d->channels + channel_offset))->duck;
-
-        if (*duck_slot != 0) {
-            adjustment = -(s32)*duck_slot * lbl_80343FF8;
-            adjustment >>= 8;
-            lbl_8034520C += adjustment;
-            for (i = 0, channel_offset = 0; i < 12;
-                 i++, channel_offset += sizeof(DcsChannelInfo)) {
-                if (dcsVoiceInUse(i)) {
-                    DcsChannelInfo* active_info = (DcsChannelInfo*)(
-                        (u8*)d->channels + channel_offset);
-
-                    active_info->volume -= adjustment;
-                    dcsVoiceUpdate(i);
-                }
-            }
-        }
-        *duck_slot = 0;
-    } else {
-        u16 call = d->callInstr[sample];
-        DcsSampleData* data = &d->samples[call & 0xFFF];
-        AXPBADDR addr;
-        u8 middlePad[12];
-        AXPBADPCM adpcm;
-        u8 lowPad[4];
-        u32 start;
-        u32 end;
-
-        *(DcsSampleData**)((u8*)d + channel_offset + 0x2C09C) = data;
-        for (i = 0; i < 8; i++) {
-            adpcm.a[i][0] = data->coefficients[i * 2];
-            adpcm.a[i][1] = data->coefficients[i * 2 + 1];
-        }
-        adpcm.gain = 0;
-        adpcm.yn1 = 0;
-        adpcm.yn2 = 0;
-        adpcm.pred_scale = data->predScale;
-        AXSetVoiceAdpcm(sVoice[channel], &adpcm);
-
-        start = data->memSPU.address * 2 + 2;
-        end = (data->memSPU.address + data->length) * 2 - 1;
-        addr.loopFlag = 0;
-        addr.format = 0;
-        addr.loopAddressHi = start >> 16;
-        addr.loopAddressLo = start;
-        addr.endAddressHi = end >> 16;
-        addr.endAddressLo = end;
-        addr.currentAddressHi = start >> 16;
-        addr.currentAddressLo = start;
-        AXSetVoiceAddr(sVoice[channel], &addr);
-        AXSetVoiceSrcType(sVoice[channel], AX_SRC_TYPE_LINEAR);
-
-        if (dcsVoiceStartAx(channel) != 0) {
-            pool_free((MemPoolLists*)d->stagingPool, &data->memSPU);
-            if ((call & 0x2000) != 0) {
-                s32 call_offset = sample * sizeof(u16);
-
-                while ((*(u16*)((u8*)d->callInstr + call_offset) & 0x4000) ==
-                       0) {
-                    sample--;
-                    call_offset -= sizeof(u16);
-                }
-            } else if ((call & 0x8000) != 0) {
-                sample = -1;
-            } else {
-                sample++;
-            }
-            *sample_slot = sample;
-            if (sample >= 0 ||
-                *(u16*)((u8*)d + channel_offset + 0x2C090) != 0) {
-                lbl_80345234 |= 1 << channel;
-            }
-        }
-    }
-    return 0;
-}
-
-/* 0x800D3608  begin streaming a sample into ARAM */
-s32 dcsSampleAllocUpload(void* sample, s32 arg);
-s32 dcsSampleUpload(void* state, u32 uploadArg);
-
-s32 dcsSampleStream(void* sample, u32 uploadArg) {
+extern AXVPB* sVoice[14];
+
+static Bank gBank[MAX_BANKS];
+static Sample gSample[MAX_SAMPLES];
+static u16 sChainStarts[MAX_CHAINS];
+static u16 sChainLinks[MAX_CHAIN_LINKS];
+static MemPool poolSPU;
+static Voice gVoice[MAX_VOICES];
+static ARQRequest dcsSampleReq;
+static ARQRequest dcsAramReq;
+
+static s32 bank_z;
+static s32 sample_z;
+static s32 sNumChains;
+static s32 sNumChainLinks;
+static s32 gPadPools;
+static s32 gVolDuck;
+static s32 gCancelLoad;
+static u32 pitchSkew;
+static s32 iSampleFree;
+static volatile u8 dcsSampleBusy;
+static volatile u8 dcsAramBusy;
+static s32 voice;
+static s32 iFixup;
+static u32 cheat_last;
+static u32 cheat_step;
+static u32 cheat_repeats;
+static u32 gIntVoice;
+static s32 gVolDuckScale = 0x100;
+
+static s32 VagParseHeader(void* file, u32* header, Sample* sample) {
     s32 result;
-    MemListNode* state = &((DcsSampleData*)sample)->memEE;
-    u8 pad[8];
+    u32 word;
 
-    dcsSampleAllocUpload(sample, 0);
-    pool_alloc((MemPoolLists*)lbl_802F5F60, &((DcsSampleData*)sample)->memSPU);
-    result = dcsSampleUpload(state, uploadArg);
-    state->address = 0;
-    state->size = 0;
-    ResetAllocTot();
-    return result;
-}
+    result = 0;
+    word = header[0];
+    {
+        char signature[4];
+        signature[0] = (s8)(word >> 24);
+        signature[1] = (word >> 16) & 0xFF;
+        signature[2] = (word >> 8) & 0xFF;
+        signature[3] = word & 0xFF;
+        sample->Pred_Scale = 0;
 
-/* 0x800D3674  ARQ post MRAM->ARAM for sample data */
-void dcsSampleCallback(u32 request);
-
-s32 dcsSampleUpload(void* state, u32 uploadArg) {
-    DcsData* d = &dcsBankData;
-    MemListNode* p = (MemListNode*)state;
-    MemListNode* node = (MemListNode*)((u8*)state +
-                       ((u8*)&d->samples[0].memSPU - (u8*)&d->samples[0].memEE));
-    MemPoolLists* pool = (MemPoolLists*)((u8*)d + 0x2C080);
-
-    if (uploadArg != 0) {
-        pool_alloc_at(pool, node, p->size, uploadArg);
-    } else {
-        pool_dispose_and_alloc(pool, node, p->size);
-    }
-    if (node->address == 0) {
-        return 0xfffffffe;
-    }
-    DCFlushRange((void*)p->address, p->size);
-    dcsSampleBusy = 1;
-    ARQPostRequest((ARQRequest*)((u8*)d + 0x2C17C), 0, 0, 1, p->address, node->address,
-                   p->size, dcsSampleCallback);
-    while (dcsSampleBusy != 0) {
-    }
-    return 0;
-}
-
-/* BANK.OBJ preserves sampleInUse(Sample*) in the Xbox PDB. Keeping the
- * channel scan as a helper lets stock MWCC 1.2.5 inline the target's shared
- * zero initialization and entry schedule. The GC loop is reconstructed from
- * its own target, not copied from the platform-specific Xbox backend. */
-static inline s32 sampleInUse(DcsSampleData* sample) {
-    s32 found = 0;
-    s32 channel;
-
-    for (channel = 0; channel < 12; channel++) {
-        if (dcsVoiceInUse(channel) != 0 &&
-            ch_info[channel].sampleData == sample) {
-            found = 1;
-            break;
+        if (strncmp(signature, "pGAV", 4) == 0) {
+            sample->memSPU.size = sample->size = DCS_SWAP32(header[3]);
+            sample->pitchBase = (DCS_SWAP32(header[4]) << 12) / 48000;
+            header[1] = DCS_SWAP32(header[1]);
+        } else if (strncmp(signature, "VAGp", 4) == 0) {
+            sample->memSPU.size = sample->size = header[3];
+            sample->pitchBase = (header[4] << 12) / 48000;
+        } else {
+            printf("DCSERROR: ");
+            printf("VagParseHeader NOT A VAG!\n");
+            sample->pitchBase = 0;
+            result = -1;
+            sample->size = 0;
+            sample->memSPU.size = 0;
         }
     }
-    return found;
-}
 
-/* 0x800D374C  alloc ARAM + ARQ upload */
-s32 dcsSampleAllocUpload(void* sample, s32 arg) {
-    DcsSampleData* p = (DcsSampleData*)sample;
-    MemListNode* stagingNode = &p->memEE;
-
-    if (sampleInUse((DcsSampleData*)sample)) {
-        return 0xffffffff;
-    }
-    if (BytesFree() < ((p->memSPU.size + 0x3f) & 0xffffffc0)) {
-        return 0xfffffffe;
-    }
-    stagingNode->address = (u32)AllocHiMem((p->memSPU.size + 0x3f) & 0xffffffc0, p->memSPU.size);
-    stagingNode->size = (p->memSPU.size + 0x3f) & 0xffffffc0;
-    stagingNode->prev = stagingNode;
-    stagingNode->next = stagingNode;
-    DCFlushRange((void*)stagingNode->address, p->memSPU.size);
-    dcsSampleBusy = 1;
-    ARQPostRequest(&dcsSampleReq, 0, 1, 1, p->memSPU.address, stagingNode->address, p->memSPU.size, dcsSampleCallback);
-    while (dcsSampleBusy != 0) {
-    }
-    DCInvalidateRange((void*)stagingNode->address, p->memSPU.size);
-    return 0;
-}
-
-/* 0x800D3874  ARQ read from top of ARAM (memcard uses) */
-void dcsAramCallback(u32 request);
-
-void dcsAramReadTop(void* destination, u32 length) {
-    u32 aramSource;
-
-    dcsAramBusy = 1;
-    aramSource = 0x1000000 - length;
-    DCFlushRange(destination, length);
-    ARQPostRequest(&dcsAramReq, 0, 1, 1, aramSource, (u32)destination,
-                   length, dcsAramCallback);
-    while (dcsAramBusy != 0) {
-    }
-    DCInvalidateRange(destination, length);
-}
-
-/* 0x800D38F8  ARQ write to top of ARAM (memcard uses) */
-void dcsAramWriteTop(void* source, u32 length) {
-    u32 aramDestination;
-
-    dcsAramBusy = 1;
-    aramDestination = 0x1000000 - length;
-    DCFlushRange(source, length);
-    ARQPostRequest(&dcsAramReq, 0, 0, 1, (u32)source, aramDestination,
-                   length, dcsAramCallback);
-    while (dcsAramBusy != 0) {
-    }
-}
-
-/* 0x800D3970  ARQ MRAM->ARAM copy (memcard uses) */
-void dcsAramWrite(void* source, u32 aramDestination, u32 length) {
-    dcsAramBusy = 1;
-    DCFlushRange(source, length);
-    ARQPostRequest(&dcsAramReq, 0, 0, 1, (u32)source, aramDestination,
-                   length, dcsAramCallback);
-    while (dcsAramBusy != 0) {
-    }
-}
-
-/* 0x800D39E8  ARQ ARAM->MRAM copy (memcard uses) */
-void dcsAramRead(u32 aramSource, void* destination, u32 length) {
-    dcsAramBusy = 1;
-    DCFlushRange(destination, length);
-    ARQPostRequest(&dcsAramReq, 0, 1, 1, aramSource, (u32)destination,
-                   length, dcsAramCallback);
-    while (dcsAramBusy != 0) {
-    }
-    DCInvalidateRange(destination, length);
-}
-
-/* 0x800D3A70  ARQ completion cb; clears dcsAramBusy */
-void dcsAramCallback(u32 request) {
-    dcsAramBusy = 0;
-}
-
-/* 0x800D3A7C  ARQ completion cb; clears dcsSampleBusy */
-void dcsSampleCallback(u32 request) {
-    dcsSampleBusy = 0;
-}
-
-/* 0x800D3A88  start an AX voice (src/state/vol/pan) */
-s32 dcsVoiceStartAx(s32 channel) {
-    DcsChannelInfo* info = &ch_info[channel];
-    s32 volume = info->volume;
-    u16 master;
-    u16 excess;
-    AXVPB** voiceSlot;
-    DcsSampleData* data = info->sampleData;
-    f32 ratio;
-    union {
-        u64 align;
-        u16 values[8];
-    } src;
-
-    if (volume < 0) {
-        volume = 0;
-    }
-    master = excess = volume * 0x3FFF / 0xFF;
-    if (master > 0x3FFF) {
-        excess -= 0x3FFF - master;
-        master = 0x3FFF;
-    }
-    if (excess > 0x3FFF) {
-        master -= 0x3FFF - excess;
-    }
-
-    voiceSlot = &sVoice[channel];
-    sndVoiceSetVolume(
-        *voiceSlot, __abs(0x100 - ((info->pan + 0x100) & 0x1FF)) >> 1);
-    sndVoiceSetPan(
-        *voiceSlot, __abs(0x100 - ((info->pan + 0x180) & 0x1FF)) >> 1);
-    dcsVoiceSetMaster(channel, master, master);
-
-    ratio = (f32)(((data->sampleRate << lbl_80345214) * 48000) >> 12) /
-            32000.0f;
-    src.values[0] = (u16)(s32)ratio;
-    ratio -= (f32)(s32)ratio;
-    src.values[1] = (u16)(s32)(65536.0 * ratio);
-    src.values[2] = 0;
-    src.values[3] = 0;
-    src.values[4] = 0;
-    src.values[5] = 0;
-    src.values[6] = 0;
-    AXSetVoiceSrc(*voiceSlot, (AXPBSRC*)src.values);
-    AXSetVoiceState(*voiceSlot, 1);
-    return 1;
-}
-
-/* 0x800D3C40  set voice master volume */
-#pragma dont_inline on
-void dcsVoiceSetMaster(s32 channel, s32 left, s32 right) {
-    s32 master;
-    u32 bit;
-
-    if ((u32)left == 0x3FFF) {
-        master = 0;
-    } else if (left == 0) {
-        master = -1000;
-    } else {
-        bit = 0x2000;
-        master = -30;
-        while ((left & bit) == 0) {
-            bit >>= 1;
-            master -= 30;
+    if (header[1] == 0x28) {
+        DcsVagExtraHeader extraHeader;
+        if (FileBufGet(file, &extraHeader, 96) != 96) {
+            result = -1;
         }
-        master += ((bit >> 1) + (left - bit) * 30) / bit;
-    }
-    sndVoiceSetMaster(sVoice[channel], master);
-}
-#pragma dont_inline off
-
-/* 0x800D3CCC  refresh voice vol/pan/master */
-void dcsVoiceUpdate(s32 channel) {
-    DcsChannelInfo* info = &ch_info[channel];
-    s32 volume = info->volume;
-    u16 master;
-    u16 excess;
-    AXVPB **voiceSlot;
-    u8 unused[8];
-
-    if (volume < 0) {
-        volume = 0;
-    }
-    master = excess = volume * 0x3FFF / 0xFF;
-    if (master > 0x3FFF) {
-        excess -= 0x3FFF - master;
-        master = 0x3FFF;
-    }
-    if (excess > 0x3FFF) {
-        master -= 0x3FFF - excess;
-    }
-
-    voiceSlot = &sVoice[channel];
-    sndVoiceSetVolume(
-        *voiceSlot, __abs(0x100 - ((info->pan + 0x100) & 0x1FF)) >> 1);
-    sndVoiceSetPan(
-        *voiceSlot, __abs(0x100 - ((info->pan + 0x180) & 0x1FF)) >> 1);
-    dcsVoiceSetMaster(channel, master, master);
-}
-
-/* 0x800D3DC4  is this channel/voice active? (voiceInUse) */
-s32 dcsVoiceInUse(s32 channel) {
-    DcsChannelInfo* info = &ch_info[channel];
-    s32 result = 0;
-
-    if (info->sample >= 0 || info->duck != 0) {
-        result = 1;
-    } else if (sVoice[channel]->pb.state != 0) {
-        result = 1;
+        memcpy(sample->Coefficients, (u8*)&extraHeader + 28, 32);
+        sample->Pred_Scale = *(u16*)((u8*)&extraHeader + 62);
+    } else if (header[1] == 0x29) {
+        sample->Pred_Scale = 1;
     }
     return result;
 }
 
-/* 0x800D3E24  read+validate a BANK file header */
-s32 BankReadHeader(void* file, u32* header) {
+static s32 BankParseHeader(u32* header, s32* byteSwapped, u32* version) {
+    char signature[4];
+    s32 result;
+    u32 word;
+
+    result = 0;
+    word = header[0];
+    signature[0] = (s8)(word >> 24);
+    signature[1] = (word >> 16) & 0xFF;
+    signature[2] = (word >> 8) & 0xFF;
+    signature[3] = word & 0xFF;
+
+    if (strncmp(signature, "VBNK", 4) == 0) {
+        *byteSwapped = 1;
+    } else if (strncmp(signature, "KNBV", 4) == 0) {
+        *byteSwapped = 0;
+    } else {
+        printf("DCSERROR: ");
+        printf("BankReadHeader NOT A BANK!\n");
+        *byteSwapped = 0;
+        result = -1;
+        *version = 0;
+    }
+
+    if (result >= 0) {
+        *version = header[2] & 0xFFFF;
+        printf("DCS: ");
+        printf("Bank type %d.%03d,  made with VAGBANK v%d.%03d\n",
+               (header[2] >> 8) & 0xFF,
+               header[2] & 0xFF, header[2] >> 24,
+               (header[2] >> 16) & 0xFF);
+    }
+    return result;
+}
+
+static s32 BankReadHeader(void* file, u32* header) {
     char signature[4];
     s32 result;
     s32 byteSwapped;
@@ -1408,97 +308,968 @@ s32 BankReadHeader(void* file, u32* header) {
     return result;
 }
 
-/* 0x800D4048  parse in-memory BANK header */
-s32 BankParseHeader(u32* header, s32* byteSwapped, u32* version) {
-    char signature[4];
-    s32 result;
-    u32 word;
+s32 voiceInUse(s32 channel) {
+    s32 result = 0;
 
-    result = 0;
-    word = header[0];
-    signature[0] = (s8)(word >> 24);
-    signature[1] = (word >> 16) & 0xFF;
-    signature[2] = (word >> 8) & 0xFF;
-    signature[3] = word & 0xFF;
+    if (gVoice[channel].NextChainIndex >= 0 || gVoice[channel].duck != 0) {
+        result = 1;
+    } else if (sVoice[channel]->pb.state != 0) {
+        result = 1;
+    }
+    return result;
+}
 
-    if (strncmp(signature, "VBNK", 4) == 0) {
-        *byteSwapped = 1;
-    } else if (strncmp(signature, "KNBV", 4) == 0) {
-        *byteSwapped = 0;
+void SetChannelVolume(s32 channel) {
+    Voice* info = &gVoice[channel];
+    s32 volume = info->vol;
+    Sample* sample = info->sample;
+    AXVPB** vpbs = sVoice;
+    u16 master;
+    u16 excess;
+
+    volume = volume < 0 ? 0 : volume;
+    master = excess = volume * 0x3FFF / 0xFF;
+    if (master > 0x3FFF) {
+        excess -= 0x3FFF - master;
+        master = 0x3FFF;
+    }
+    if (excess > 0x3FFF) {
+        master -= 0x3FFF - excess;
+    }
+
+    sndVoiceSetVolume(
+        sVoice[channel], __abs(0x100 - ((info->pan + 0x100) & 0x1FF)) >> 1);
+    sndVoiceSetPan(
+        sVoice[channel], __abs(0x100 - ((info->pan + 0x180) & 0x1FF)) >> 1);
+    dcsVoiceSetMaster(channel, master, master);
+}
+
+void dcsVoiceSetMaster(s32 channel, s32 left, s32 right) {
+    s32 master;
+    u32 bit;
+    u32 rest;
+
+    if ((u32)left == 0x3FFF) {
+        master = 0;
+    } else if (left == 0) {
+        master = -1000;
     } else {
-        printf("DCSERROR: ");
-        printf("BankReadHeader NOT A BANK!\n");
-        *byteSwapped = 0;
-        result = -1;
-        *version = 0;
+        bit = 0x2000;
+        master = -30;
+        while ((left & bit) == 0) {
+            bit >>= 1;
+            master -= 30;
+        }
+        rest = (left - bit) * 30;
+        master += ((bit >> 1) + rest) / bit;
+    }
+    sndVoiceSetMaster(sVoice[channel], master);
+}
+
+s32 samplePlayOnVoice(s32 channel) {
+    Voice* info = &gVoice[channel];
+    s32 volume = info->vol;
+    u16 master;
+    u16 excess;
+    AXVPB** voiceSlot;
+    Sample* sample = info->sample;
+    f32 ratio;
+    union {
+        u64 align;
+        u16 values[8];
+    } src;
+
+    if (volume < 0) {
+        volume = 0;
+    }
+    master = excess = volume * 0x3FFF / 0xFF;
+    if (master > 0x3FFF) {
+        excess -= 0x3FFF - master;
+        master = 0x3FFF;
+    }
+    if (excess > 0x3FFF) {
+        master -= 0x3FFF - excess;
     }
 
-    if (result >= 0) {
-        *version = header[2] & 0xFFFF;
-        printf("DCS: ");
-        printf("Bank type %d.%03d,  made with VAGBANK v%d.%03d\n",
-               (header[2] >> 8) & 0xFF,
-               header[2] & 0xFF, header[2] >> 24,
-               (header[2] >> 16) & 0xFF);
+    voiceSlot = &sVoice[channel];
+    sndVoiceSetVolume(
+        *voiceSlot, __abs(0x100 - ((info->pan + 0x100) & 0x1FF)) >> 1);
+    sndVoiceSetPan(
+        *voiceSlot, __abs(0x100 - ((info->pan + 0x180) & 0x1FF)) >> 1);
+    dcsVoiceSetMaster(channel, master, master);
+
+    ratio = (f32)(((sample->pitchBase << pitchSkew) * 48000) >> 12) /
+            32000.0f;
+    src.values[0] = (u16)(s32)ratio;
+    ratio -= (f32)(s32)ratio;
+    src.values[1] = (u16)(s32)(65536.0 * ratio);
+    src.values[2] = 0;
+    src.values[3] = 0;
+    src.values[4] = 0;
+    src.values[5] = 0;
+    src.values[6] = 0;
+    AXSetVoiceSrc(*voiceSlot, (AXPBSRC*)src.values);
+    AXSetVoiceState(*voiceSlot, 1);
+    return 1;
+}
+
+static void dcsSampleCallback(u32 request) {
+    dcsSampleBusy = 0;
+}
+
+static void dcsAramCallback(u32 request) {
+    dcsAramBusy = 0;
+}
+
+void dcsAramRead(u32 aramSource, void* destination, u32 length) {
+    dcsAramBusy = 1;
+    DCFlushRange(destination, length);
+    ARQPostRequest(&dcsAramReq, 0, 1, 1, aramSource, (u32)destination,
+                   length, dcsAramCallback);
+    while (dcsAramBusy != 0) {
+    }
+    DCInvalidateRange(destination, length);
+}
+
+void dcsAramWrite(void* source, u32 aramDestination, u32 length) {
+    dcsAramBusy = 1;
+    DCFlushRange(source, length);
+    ARQPostRequest(&dcsAramReq, 0, 0, 1, (u32)source, aramDestination,
+                   length, dcsAramCallback);
+    while (dcsAramBusy != 0) {
+    }
+}
+
+void dcsAramWriteTop(void* source, u32 length) {
+    u32 aramDestination;
+
+    dcsAramBusy = 1;
+    aramDestination = 0x1000000 - length;
+    DCFlushRange(source, length);
+    ARQPostRequest(&dcsAramReq, 0, 0, 1, (u32)source, aramDestination,
+                   length, dcsAramCallback);
+    while (dcsAramBusy != 0) {
+    }
+}
+
+void dcsAramReadTop(void* destination, u32 length) {
+    u32 aramSource;
+
+    dcsAramBusy = 1;
+    aramSource = 0x1000000 - length;
+    DCFlushRange(destination, length);
+    ARQPostRequest(&dcsAramReq, 0, 1, 1, aramSource, (u32)destination,
+                   length, dcsAramCallback);
+    while (dcsAramBusy != 0) {
+    }
+    DCInvalidateRange(destination, length);
+}
+
+static s32 sampleInUse(Sample* sample) {
+    s32 found = 0;
+    s32 i;
+
+    for (i = 0; i < MAX_VOICES; i++) {
+        if (voiceInUse(i) && gVoice[i].sample == sample) {
+            found = 1;
+            break;
+        }
+    }
+    return found;
+}
+
+static s32 sampleAlloc(void) {
+    if (iSampleFree >= MAX_SAMPLES) {
+        return -1;
+    }
+    while (gSample[iSampleFree].pitchBase != 0) {
+        if (++iSampleFree >= MAX_SAMPLES) {
+            return -1;
+        }
+    }
+    return iSampleFree;
+}
+
+static void sampleFree(s32 i) {
+    Sample* sample;
+
+    if (i >= 0 && i < MAX_SAMPLES) {
+        sample = &gSample[i];
+        if (sample->pitchBase != 0) {
+            if (sample->memSPU.addr != 0) {
+                pool_alloc(&poolSPU, &sample->memSPU);
+            }
+            sample->pitchBase = 0;
+            sample->Pred_Scale = 0;
+        }
+        if (iSampleFree > i) {
+            iSampleFree = i;
+        }
+    }
+}
+
+static s32 sampleSpuToEE(Sample* sample, s32 arg) {
+    Sample* p = sample;
+    MemBlk* stagingNode = &p->memEE;
+
+    if (sampleInUse(sample)) {
+        return -1;
+    }
+    if (BytesFree() < ((p->memSPU.size + 63) & ~63)) {
+        return -2;
+    }
+    stagingNode->addr = (u32)AllocHiMem((p->memSPU.size + 63) & ~63, p->memSPU.size);
+    stagingNode->size = (p->memSPU.size + 63) & ~63;
+    stagingNode->prev = stagingNode;
+    stagingNode->next = stagingNode;
+    DCFlushRange((void*)stagingNode->addr, p->memSPU.size);
+    dcsSampleBusy = 1;
+    ARQPostRequest(&dcsSampleReq, 0, 1, 1, p->memSPU.addr, stagingNode->addr, p->memSPU.size, dcsSampleCallback);
+    while (dcsSampleBusy != 0) {
+    }
+    DCInvalidateRange((void*)stagingNode->addr, p->memSPU.size);
+    return 0;
+}
+
+static s32 sampleEEToSpu(MemBlk* node, u32 address) {
+    MemPool* pool = &poolSPU;
+    MemBlk* spu;
+    s32 result;
+
+    spu = (MemBlk*)((u8*)node + ((u8*)&gSample[0].memSPU - (u8*)&gSample[0].memEE));
+    if (address != 0) {
+        pool_alloc_at(pool, spu, node->size, address);
+    } else {
+        pool_dispose_and_alloc(pool, spu, node->size);
+    }
+    if (spu->addr == 0) {
+        result = -2;
+    } else {
+        DCFlushRange((void*)node->addr, node->size);
+        dcsSampleBusy = 1;
+        ARQPostRequest(&dcsSampleReq, 0, 0, 1, node->addr, spu->addr, node->size,
+                       dcsSampleCallback);
+        while (dcsSampleBusy != 0) {
+        }
+        result = 0;
     }
     return result;
 }
 
-/* 0x800D415C  parse a VAG sample header */
-s32 VagParseHeader(void* file, u32* header, DcsSampleData* sample) {
+static s32 sampleSpuToSpu(Sample* sample, u32 address) {
     s32 result;
-    u32 word;
+    MemBlk* node = &sample->memEE;
+    Sample* s = sample;
+
+    sampleSpuToEE(sample, 0);
+    pool_alloc(&poolSPU, &sample->memSPU);
+    result = sampleEEToSpu(node, address);
+    node->addr = 0;
+    node->size = 0;
+    ResetAllocTot();
+    return result;
+}
+
+static void duck_verify(void) {
+    if (gVolDuck != 0) {
+        printf("DCSERROR: ");
+        printf("Duck nonzero (%d) -- resetting\n", gVolDuck);
+        gVolDuck = 0;
+    }
+}
+
+static s32 voiceDuck(s32 duck) {
+    Voice* v;
+    s32 i;
+
+    duck = (duck * gVolDuckScale) >> 8;
+    gVolDuck += duck;
+    for (i = 0; i < MAX_VOICES; i++) {
+        if (voiceInUse(i)) {
+            v = &gVoice[i];
+            v->vol -= duck;
+            SetChannelVolume(i);
+        }
+    }
+    return 0;
+}
+
+s32 voicePlayNextSample(s32 channel) {
+    u16 link;
+    AXPBADDR addr;
+    s32 i;
+    Voice* voices = gVoice;
+    Sample* samples = gSample;
+    AXVPB** vpbs = sVoice;
+    u32 start;
+    u32 end;
+    s32 chain = gVoice[channel].NextChainIndex;
+    AXPBADPCM adpcm;
+    Sample* sample;
+
+    gVoice[channel].NextChainIndex = -1;
+    if (chain < 0) {
+        if (gVoice[channel].duck != 0) {
+            voiceDuck(-(s32)gVoice[channel].duck);
+        }
+        gVoice[channel].duck = 0;
+    } else {
+        link = sChainLinks[chain];
+        sample = &gSample[link & 0xFFF];
+        gVoice[channel].sample = sample;
+        for (i = 0; i < 8; i++) {
+            adpcm.a[i][0] = sample->Coefficients[i * 2];
+            adpcm.a[i][1] = sample->Coefficients[i * 2 + 1];
+        }
+        adpcm.gain = 0;
+        adpcm.yn1 = 0;
+        adpcm.yn2 = 0;
+        adpcm.pred_scale = sample->Pred_Scale;
+        AXSetVoiceAdpcm(sVoice[channel], &adpcm);
+
+        start = sample->memSPU.addr * 2 + 2;
+        end = (sample->memSPU.addr + sample->size) * 2 - 1;
+        addr.format = 0;
+        addr.loopFlag = 0;
+        addr.loopAddressHi = start >> 16;
+        addr.loopAddressLo = start;
+        addr.endAddressHi = end >> 16;
+        addr.endAddressLo = end;
+        addr.currentAddressHi = start >> 16;
+        addr.currentAddressLo = start;
+        AXSetVoiceAddr(sVoice[channel], &addr);
+        AXSetVoiceSrcType(sVoice[channel], AX_SRC_TYPE_LINEAR);
+
+        if (samplePlayOnVoice(channel)) {
+            pool_free(&poolSPU, &sample->memSPU);
+            if ((link & 0x2000) != 0) {
+                while ((sChainLinks[chain] & 0x4000) == 0) {
+                    chain--;
+                }
+            } else if ((link & 0x8000) != 0) {
+                chain = -1;
+            } else {
+                chain++;
+            }
+            gVoice[channel].NextChainIndex = chain;
+            if (chain >= 0 || gVoice[channel].duck != 0) {
+                gIntVoice |= 1 << channel;
+            }
+        }
+    }
+    return 0;
+}
+
+s32 voiceFind(s32 pri) {
+    s32 first = voice;
+    s32 best = -1;
+    s32 replace = 1;
+    s32 found = -1;
+
+    do {
+        s32 i = voice;
+        Voice* v = &gVoice[i];
+
+        if (!voiceInUse(i)) {
+            found = i;
+            replace = 0;
+            break;
+        }
+        if (best < v->pri) {
+            best = v->pri;
+            if (best <= pri) {
+                found = i;
+            }
+        }
+        if (++voice >= MAX_VOICES) {
+            voice = 0;
+        }
+    } while (voice != first);
+
+    if (found >= 0 && replace) {
+        dcsMemUnlock(found);
+        gIntVoice &= ~(1 << voice);
+        if (gVoice[found].duck != 0) {
+            voiceDuck(-(s32)gVoice[found].duck);
+        }
+    }
+    return found;
+}
+
+void bankPoll(void) {
+    s32 channel;
+
+    for (channel = 0; channel < MAX_VOICES; channel++) {
+        if ((gIntVoice & (1 << channel)) != 0) {
+            AXPBADDR* addr = &sVoice[channel]->pb.addr;
+            u32 end = ((u32)addr->endAddressHi << 16) + addr->endAddressLo;
+            u32 current =
+                ((u32)addr->currentAddressHi << 16) + addr->currentAddressLo;
+
+            if (end - current < 0xC0) {
+                voicePlayNextSample(channel);
+            }
+        }
+    }
+}
+
+static s32 callFixup(s32 first, s32 offset) {
+    s32 i;
+    u16* link;
+
+    for (i = iFixup; i < sNumChainLinks; i++) {
+        link = &sChainLinks[i];
+        if ((s32)(*link & 0xFFF) >= first) {
+            if ((s32)((*link & 0xFFF) + offset) > 0xFFF) {
+                printf("DCSERROR: ");
+                printf("BANK max sample index exceeded\n");
+                offset = 0;
+            }
+            if (offset == 0) {
+                *link |= 0xFFF;
+            } else {
+                *link += offset;
+            }
+        }
+        if ((*link & 0x8000) != 0) {
+            i += 3;
+        }
+    }
+    return 0;
+}
+
+static s32 readCalls(void* file, u32* header) {
+    s32 result = 1;
+    u16* dst;
+    s32 swap;
+    u32 fmt;
+    s32 i;
+    u16* end;
+    int count;
+    s32 half;
+    u32* src;
+
+    if (BankParseHeader(header, &swap, &fmt) >= 0) {
+        result = 0;
+        dst = &sChainLinks[sNumChainLinks];
+        count = header[3];
+        switch (fmt) {
+        case 256:
+            if (((u32)dst & 3) != 0) {
+                src = (u32*)(dst + 1);
+            } else {
+                src = (u32*)dst;
+            }
+            if ((s32)header[1] != (s32)FileBufGet(file, src, header[1])) {
+                printf("DCSERROR: ");
+                printf("BANK End of file in CALL list\n");
+                result = 1;
+                goto done;
+            }
+            half = (s32)header[1] / 4;
+            end = &sChainLinks[sNumChainLinks + half];
+            while (count-- != 0) {
+                if (sNumChains >= MAX_CHAINS) {
+                    printf("DCSERROR: ");
+                    printf("BANK max call index exceeded\n");
+                    goto done;
+                }
+                sChainStarts[sNumChains] = sNumChainLinks;
+                if (sNumChainLinks + 4 > MAX_CHAIN_LINKS) {
+                    printf("DCSERROR: ");
+                    printf("BANK max call instructions exceeded\n");
+                    goto done;
+                }
+                if (dst > end) {
+                    printf("DCSERROR: ");
+                    printf("BANK nCall exceeds size\n");
+                    goto done;
+                }
+                if (swap != 0) {
+                    src[0] = DCS_SWAP32(src[0]);
+                    src[1] = DCS_SWAP32(src[1]);
+                    src[2] = DCS_SWAP32(src[2]);
+                    src[3] = DCS_SWAP32(src[3]);
+                }
+                *dst++ = (u16)src[0] | 0x8000;
+                *dst++ = (u16)src[1];
+                *dst++ = (u16)src[3];
+                *dst++ = ((s32)src[2] != 0 ? 0x8000 : 0) | 0x7F;
+                src += 4;
+                sNumChainLinks += 4;
+                sNumChains++;
+            }
+            break;
+        default:
+            if ((s32)header[1] != (s32)FileBufGet(file, dst, header[1])) {
+                printf("DCSERROR: ");
+                printf("BANK End of file in CALL list\n");
+                result = 1;
+                goto done;
+            }
+            half = (s32)header[1] / 2;
+            end = &sChainLinks[sNumChainLinks + half];
+            if (swap != 0) {
+                for (i = half - 1; i >= 0; i--) {
+                    dst[i] = ((dst[i] & 0xFF) << 8) | ((dst[i] >> 8) & 0xFF);
+                }
+            }
+            while (count-- != 0) {
+                if (sNumChains >= MAX_CHAINS) {
+                    printf("DCSERROR: ");
+                    printf("BANK max call index exceeded\n");
+                    goto done;
+                }
+                sChainStarts[sNumChains] = sNumChainLinks;
+                for (;;) {
+                    if (sNumChainLinks + 3 >= MAX_CHAIN_LINKS) {
+                        printf("DCSERROR: ");
+                        printf("BANK max call instructions exceeded\n");
+                        goto done;
+                    }
+                    if (dst > end) {
+                        printf("DCSERROR: ");
+                        printf("BANK nCall exceeds size\n");
+                        goto done;
+                    }
+                    sNumChainLinks++;
+                    if ((*dst++ & 0x8000) != 0) {
+                        break;
+                    }
+                }
+                sNumChainLinks += 3;
+                dst += 3;
+                sNumChains++;
+            }
+            break;
+        }
+        if (dst != end) {
+            printf("DCSERROR: ");
+            printf("BANK call list size mismatches header\n");
+        }
+    }
+done:
+    return result;
+}
+
+static s32 readVags(void* file, u32* header) {
+    u32 vag[12];
+    MemBlk* node;
+    Sample* sample;
+    s32 error = 0;
+    s32 remaining = header[4];
+    u32 aligned;
+    s32 size;
+    s32 prevEnd = 0;
+    s32 i;
+    Sample* samples = gSample;
+
+    while (remaining-- != 0) {
+        if (FileBufGet(file, vag, 48) != 48) {
+            break;
+        }
+
+        i = sampleAlloc();
+        if (i < 0) {
+            error = 1;
+            break;
+        }
+        sample = &gSample[i];
+        if (sample->memSPU.addr != 0 || sample->memEE.addr != 0) {
+            printf("DCSFATAL: ");
+            printf("OVERWRITE existing SAMPLE (%d)\n", i);
+            listVerifyHook();
+        }
+
+        if (VagParseHeader(file, vag, sample) >= 0) {
+            size = sample->size;
+            if ((s32)BytesFree() >= (s32)(aligned = (size + 63) & ~63)) {
+                sample->memEE.addr = (u32)AllocHiMem(aligned);
+                node = &sample->memEE;
+                sample->memEE.size = aligned;
+                sample->memEE.prev = node;
+                sample->memEE.next = node;
+                memset((void*)sample->memEE.addr, 0, aligned);
+                if (size == (s32)FileBufGet(file, (void*)sample->memEE.addr, size)) {
+                    sampleEEToSpu(node, 0);
+                    sample->memEE.addr = 0;
+                    sample->memEE.size = 0;
+                    if (sample_z <= i) {
+                        sample_z = i + 1;
+                    }
+                } else {
+                    error = 1;
+                }
+                ResetAllocTot();
+            } else {
+                error = 1;
+            }
+        } else {
+            error = 1;
+        }
+
+        if (error != 0 || gCancelLoad != 0) {
+            sampleFree(i);
+            callFixup(prevEnd, 0);
+            break;
+        }
+        if (i != prevEnd) {
+            callFixup(prevEnd, i - prevEnd);
+        }
+        prevEnd = i + 1;
+    }
+
+    if (remaining > 0) {
+        printf("DCSERROR: ");
+        printf("%d samples read OK -- %d PUNTED\n", header[4] - remaining, remaining);
+    }
+    return error;
+}
+
+s32 BankInit(void* bank) {
+    u32* init = (u32*)bank;
+    s32 i;
+
+    if (init[0] != 0) {
+        pool_dispose(&poolSPU, init[0], init[1], 0x40);
+    }
+    gPadPools = 0;
+    gVolDuckScale = init[7];
+    gVolDuck = 0;
+    gCancelLoad = 0;
+    for (i = 0; i < MAX_VOICES; i++) {
+        gVoice[i].NextChainIndex = -1;
+    }
+    return 0;
+}
+
+void BankCancelLoad(void) {
+    gCancelLoad = 1;
+}
+
+static Bank* bankNew(void) {
+    s32 i;
+
+    for (i = 0; i < MAX_BANKS; i++) {
+        if (gBank[i].i == 0 && gBank[i].n == 0) {
+            break;
+        }
+    }
+    if (bank_z <= i) {
+        bank_z = i + 1;
+    }
+    return &gBank[i];
+}
+
+s32 BankLoad(void* desc, s32 mode) {
+    s32 bank = 0;
+    s32 error = 0;
+    void* file;
+    s32 start = sNumChains;
+    u32 header[5];
+    Bank* entry;
+
+    file = FileBufStart(desc);
+    if (file != NULL) {
+        if (FileBufReopen(file) != 0) {
+            FileBufAsync(file, 0);
+            error = BankReadHeader(file, header);
+            if (error == 0) {
+                error = readCalls(file, header);
+            }
+            if (error == 0) {
+                entry = bankNew();
+                entry->n = sNumChains - start;
+                if (entry->n == 0) {
+                    error = 1;
+                } else {
+                    entry->i = start;
+                    iFixup = sChainStarts[start];
+                    bank = (entry - gBank) + 1;
+                    error = readVags(file, header);
+                    if (error != 0) {
+                        BankUnload(bank);
+                    }
+                }
+            }
+            FileBufClose(file);
+        }
+    }
+    if (gCancelLoad != 0) {
+        bank = -2;
+    } else if (error != 0) {
+        bank = -1;
+    }
+    gCancelLoad = 0;
+    return bank;
+}
+
+s32 BankUnload(s32 bank) {
+    s32 i;
+    s32 first;
+    int count;
+    s32 end;
+    s32 numLinks;
+    s32 result;
+    s32 firstLink;
+    s32 endLink;
 
     result = 0;
-    word = header[0];
-    {
-        char signature[4];
-        signature[0] = (s8)(word >> 24);
-        signature[1] = (word >> 16) & 0xFF;
-        signature[2] = (word >> 8) & 0xFF;
-        signature[3] = word & 0xFF;
-        sample->predScale = 0;
-
-        if (strncmp(signature, "pGAV", 4) == 0) {
-            sample->memSPU.size = sample->length = DCS_SWAP32(header[3]);
-            sample->sampleRate = (DCS_SWAP32(header[4]) << 12) / 48000;
-            header[1] = DCS_SWAP32(header[1]);
-        } else if (strncmp(signature, "VAGp", 4) == 0) {
-            sample->memSPU.size = sample->length = header[3];
-            sample->sampleRate = (header[4] << 12) / 48000;
-        } else {
-            printf("DCSERROR: ");
-            printf("VagParseHeader NOT A VAG!\n");
-            sample->sampleRate = 0;
-            result = -1;
-            sample->length = 0;
-            sample->memSPU.size = 0;
-        }
+    VoiceStop(0xFFF);
+    duck_verify();
+    if (bank - 1 < 0 || bank - 1 >= MAX_BANKS) {
+        return -1;
     }
 
-    if (header[1] == 0x28) {
-        DcsVagExtraHeader extraHeader;
-        if (FileBufGet(file, &extraHeader, 96) != 96) {
-            result = -1;
+    bank--;
+    count = gBank[bank].n;
+    if (count != 0) {
+        first = gBank[bank].i;
+        end = first + count;
+        firstLink = sChainStarts[first];
+        if (end < sNumChains) {
+            endLink = sChainStarts[end];
+        } else {
+            endLink = sNumChainLinks;
         }
-        memcpy(sample->coefficients, (u8*)&extraHeader + 28, 32);
-        sample->predScale = *(u16*)((u8*)&extraHeader + 62);
-    } else if (header[1] == 0x29) {
-        sample->predScale = 1;
+        numLinks = endLink - firstLink;
+        for (i = firstLink; i < endLink; i++) {
+            s32 sample = sChainLinks[i] & 0xFFF;
+
+            sampleFree(sample);
+            if ((sChainLinks[i] & 0x8000) != 0) {
+                i += 3;
+            }
+        }
+        while ((i = sample_z) > 0) {
+            if (gSample[i - 1].pitchBase != 0) {
+                break;
+            }
+            sample_z--;
+        }
+        if (endLink < sNumChainLinks) {
+            memmove(&sChainLinks[firstLink], &sChainLinks[endLink],
+                    (sNumChainLinks - endLink) * sizeof(u16));
+        }
+        sNumChainLinks -= numLinks;
+        for (i = end; i < sNumChains; i++) {
+            sChainStarts[i - count] = sChainStarts[i] - numLinks;
+        }
+        sNumChains -= count;
+        gBank[bank].i = 0;
+        gBank[bank].n = 0;
+        for (i = 0; i < bank_z; i++) {
+            if (gBank[i].i > first) {
+                gBank[i].i -= count;
+            }
+        }
+        while ((i = bank_z) > 0) {
+            if (gBank[i - 1].n != 0) {
+                break;
+            }
+            bank_z--;
+        }
+        result = 1;
+    }
+
+    pool_garbage_collect(&poolSPU, sampleSpuToSpu);
+    return result;
+}
+
+void BankUnloadTop(void) {
+    BankUnload(bank_z);
+}
+
+s32 BankUnloadAll(void) {
+    s32 loading;
+
+    while ((loading = bank_z) != 0) {
+        BankUnload(loading);
+    }
+    return 1;
+}
+
+s32 BankPlay(u32 id, s32 volumePan, s32 pri) {
+    s32 channel = -1;
+    s32 chain = (id & 0xFFF) + gBank[((s32)id >> 12) - 1].i;
+
+    if (chain > 0 && chain <= sNumChains) {
+        u16* link;
+        u16* params;
+        Voice* v;
+
+        for (link = &sChainLinks[sChainStarts[chain - 1]]; link < &sChainLinks[MAX_CHAIN_LINKS]; link++) {
+            if ((*link & 0x8000) != 0) {
+                break;
+            }
+        }
+        params = link + 1;
+        channel = voiceFind(pri);
+        if (channel >= 0) {
+            v = &gVoice[channel];
+            gVoice[channel].vol = (volumePan >> 16) * params[0] / 0x7F - gVolDuck;
+            gVoice[channel].pan = (u16)volumePan;
+            gVoice[channel].duck = 0;
+            gVoice[channel].pri = (pri << 16) | params[2];
+            gVoice[channel].NextChainIndex = -1;
+            if (params[1] != 0) {
+                voiceDuck(params[1]);
+            }
+            gVoice[channel].duck = params[1];
+            gVoice[channel].NextChainIndex = sChainStarts[chain - 1];
+            voicePlayNextSample(channel);
+        }
+    }
+    return channel;
+}
+
+s32 BankInfo(s32 bank, s32* first, s32* count) {
+    s32 result = 1;
+    s32 index = bank - 1;
+
+    if (bank != 0) {
+        *first = (index + result) * 0x1000 + result;
+        *count = gBank[index].n;
+    } else {
+        *first = 0;
+        *count = 0;
+        result = 0;
     }
     return result;
 }
 
-/* 0x800D42E4  set stream loop/one-shot flag */
-void dcsSetStreamFlag(DcsStream* stream, s32 looping) {
-    u32 oneShot;
+void BankQueryMem(s32* high, s32* current, s32* low) {
+    *high = pool_new(&poolSPU);
+}
 
-    if (stream != 0) {
-        if (looping != 0) {
-            oneShot = 0;
-        } else {
-            oneShot = 1;
+s32 VoiceVolume(s32 channels, s32 volume) {
+    Voice* info;
+    s32 channel;
+    s32 desired;
+    s32 mask;
+    s32 delta;
+
+    mask = channels & 0xFFF;
+    channel = 0;
+    desired = volume - gVolDuck;
+    while (mask != 0) {
+        info = &gVoice[channel];
+        delta = desired - info->vol;
+
+        if ((mask & 1) != 0 && delta != 0) {
+            if (delta < -8) {
+                delta = -8;
+            }
+            if (delta > 8) {
+                delta = 8;
+            }
+            info->vol += delta;
+
+            SetChannelVolume(channel);
         }
-        stream->oneShot = oneShot;
+        mask >>= 1;
+        channel++;
+    }
+    return 0;
+}
+
+s32 VoicePan(u32 channels, s16 pan) {
+    s32 channel;
+    s32 mask;
+
+    mask = channels & 0xFFF;
+    channel = 0;
+    while (mask != 0) {
+        if ((mask & 1) != 0) {
+            s16* currentPan;
+            s16 delta;
+
+            currentPan = &gVoice[channel].pan;
+            delta = pan - *currentPan;
+
+            if (delta != 0) {
+                if (delta > 0x100) {
+                    delta -= 0x200;
+                }
+                if (delta < -0x100) {
+                    delta += 0x200;
+                }
+                if (delta != 0) {
+                    if (delta < -8) {
+                        delta = -8;
+                    }
+                    if (delta > 8) {
+                        delta = 8;
+                    }
+                    *currentPan += delta;
+                    if (*currentPan > 0x1FF) {
+                        *currentPan -= 0x400;
+                    }
+                    if (*currentPan < -0x200) {
+                        *currentPan += 0x400;
+                    }
+
+                    SetChannelVolume(channel);
+                }
+            }
+        }
+        mask >>= 1;
+        channel++;
+    }
+    return 0;
+}
+
+s32 VoiceStop(u32 channels) {
+    s32 channel = 0;
+    s32 channelMask;
+    Voice* voices = gVoice;
+
+    channelMask = channels & 0xFFF;
+    dcsMemLockTag(0, channelMask);
+    dcsMemLock(channelMask);
+    while (channelMask != 0) {
+        if ((channelMask & 1) != 0) {
+            if (gVoice[channel].duck != 0) {
+                voiceDuck(-(s32)gVoice[channel].duck);
+                gVoice[channel].duck = 0;
+            }
+            gVoice[channel].NextChainIndex = -1;
+            gIntVoice &= ~(1 << channel);
+            AXSetVoiceState(sVoice[channel], 0);
+        }
+        channel++;
+        if (channel >= MAX_VOICES) {
+            break;
+        }
+        channelMask >>= 1;
+    }
+    return 0;
+}
+
+static u32 cheat_code[16] = {
+    0x00200000, 0x10200000, 0x20200000, 0x40200000,
+    0x80200000, 0x00200000, 0x00000000, 0x00200000,
+    0x80200000, 0x40200000, 0x20200000, 0x10200000,
+    0x00200000, 0x00000000, 0x00200000, 0x00000000,
+};
+
+void dcsChannelPlay(s32 value) {
+    if (value != cheat_last) {
+        cheat_repeats = 0;
+        cheat_last = value;
+        if ((value & 0xfdc0000) != 0 || cheat_step == 15) {
+            cheat_step = 0;
+        } else if ((value & 0xf0f00000) == cheat_code[cheat_step]) {
+            cheat_step++;
+        }
+    } else {
+        if (++cheat_repeats > 15) {
+            if (cheat_step == 15) {
+                pitchSkew = (u32)__cntlzw(pitchSkew) >> 5;
+                BankPlay(0x1001, 0x7f7f, 0xff);
+            }
+            cheat_step = 0;
+            cheat_repeats = 0;
+        }
     }
 }

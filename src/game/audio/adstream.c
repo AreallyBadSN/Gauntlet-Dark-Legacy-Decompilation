@@ -152,7 +152,7 @@ extern void* FileBufStart(void* desc);
 extern s32 FileBufSeek(void* file, s32 offset, s32 whence);
 extern s32 FileBufGet(void* file, void* destination, s32 length);
 extern s32 FileBufReopen(void* file);
-extern void dcsSetStreamFlag(void* stream, s32 looping);
+extern void FileBufAsync(void* stream, s32 looping);
 extern void* memset(void* p, int c, u32 n);
 extern void* memcpy(void* destination, const void* source, u32 length);
 extern s32 strncmp(const char* lhs, const char* rhs, u32 length);
@@ -1082,7 +1082,7 @@ void AdsClose(ADSTREAM* s) {
 }
 
 /* 0x800D78B8  open the stream file (FileBufOpen/FileBufStart) and register it
- * (dcsSetStreamFlag).  Xbox: AdsOpen. */
+ * (FileBufAsync).  Xbox: AdsOpen. */
 s32 AdsOpen(ADSTREAM* s, void* desc) {
     s32 result = -1;
 
@@ -1100,7 +1100,7 @@ s32 AdsOpen(ADSTREAM* s, void* desc) {
     } else {
         s->file = FileBufStart(desc);
         if (s->file != 0) {
-            dcsSetStreamFlag(s->file, 1);
+            FileBufAsync(s->file, 1);
             result = 1;
         }
     }

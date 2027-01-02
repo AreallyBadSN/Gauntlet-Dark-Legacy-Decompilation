@@ -4,26 +4,25 @@
 #include "types.h"
 
 void dcsChannelPlay(s32 value);
-s32 update_chinfo(u32 channels);
-s32 dcsChannelSetVolPan(u32 channels, s16 pan);
-s32 dcsChannelSetVolPan2(s32 channels, s32 volume);
-void dcsAllocReset(s32* high, s32* current, s32* low);
-s32 dcsBankQuery(s32 bank, s32* handle, s32* size);
-s32 dcsVoiceStart(u32 sample, s32 volumePan, s32 priority);
-s32 AudioStillLoading(void);
-void dcsQuePoll(void);
-s32 AudioQueUpdate(s32 bank);
-s32 dcsBankLoad(void* bank, s32 mode);
-void dcsRequestReset(void);
-s32 dcsBankUnload(void* bank);
+s32 VoiceStop(u32 channels);
+s32 VoicePan(u32 channels, s16 pan);
+s32 VoiceVolume(s32 channels, s32 volume);
+void BankQueryMem(s32* high, s32* current, s32* low);
+s32 BankInfo(s32 bank, s32* handle, s32* size);
+s32 BankPlay(u32 sample, s32 volumePan, s32 priority);
+s32 BankUnloadAll(void);
+void BankUnloadTop(void);
+s32 BankUnload(s32 bank);
+s32 BankLoad(void* bank, s32 mode);
+void BankCancelLoad(void);
+s32 BankInit(void* bank);
 void dcsVoiceSetMaster(s32 channel, s32 left, s32 right);
-void dcsVoiceUpdate(s32 channel);
-s32 dcsVoiceInUse(s32 channel);
-s32 dcsVoicePlay(s32 priority);
-s32 dcsVoiceSetupAdpcm(s32 channel);
-s32 dcsVoiceStartAx(s32 channel);
-void dcsServiceQueue(void);
-s32 dcsSampleStream(void* sample, u32 uploadArg);
+void SetChannelVolume(s32 channel);
+s32 voiceInUse(s32 channel);
+s32 voiceFind(s32 priority);
+s32 voicePlayNextSample(s32 channel);
+s32 samplePlayOnVoice(s32 channel);
+void bankPoll(void);
 
 void dcsAramReadTop(void* destination, u32 length);
 void dcsAramWriteTop(void* source, u32 length);

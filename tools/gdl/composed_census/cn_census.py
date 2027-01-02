@@ -30,7 +30,7 @@ SRC = os.path.join(ROOT, "build", "GUNE5D", "src")
 # They are all currently SHIPPED as webfrank rules, so they only appear when the
 # scan reads raw bodies -- exactly the property being tested.
 CANARIES = {
-    "dcsSampleAllocUpload", "MemCardCreateGaunt", "do_camera",
+    "sampleSpuToEE", "MemCardCreateGaunt", "do_camera",
     "camera_init_for_gamemode", "memCardErrorPrompt",
 }
 

@@ -1,7 +1,7 @@
 /*
  * buffile.c - DCS buffered file reader (BUFFILE.OBJ), GameCube port.
  *
- * Text 0x800D4308-0x800D4960.  A small double-buffered reader over the PS2
+ * Text 0x800D42E4-0x800D4960.  A small double-buffered reader over the PS2
  * file API (sceOpen/sceRead/sceLseek/sceClose, shimmed by game/ps2/fakelib.c
  * on GameCube).  Used by dcs.c to stream BANK/VAG data off disc.  Debug:
  * "OPEN FILE %s", "FileBuf read %d wanted %d", "No more FILEBUF handles".
@@ -18,7 +18,8 @@ typedef struct FileBuf {
     s32 bufferSize;
     s32 available;
     u8* cursor;
-    u8 reserved[0x24];
+    s32 sync; /* name made up; FileBufAsync sets it */
+    u8 reserved[0x20];
     u8 buffer[0x20000];
 } FileBuf;
 
@@ -36,6 +37,21 @@ int sceLseek(int fd, int offset, int whence);
 int sceRead(int fd, void* data, int length);
 int sceClose(int fd);
 void* memcpy(void* dst, const void* src, u32 length);
+
+/* 0x800D42E4  choose between reading ahead and waiting */
+void FileBufAsync(FileBuf* file, s32 async)
+{
+    s32 sync;
+
+    if (file != 0) {
+        if (async != 0) {
+            sync = 0;
+        } else {
+            sync = 1;
+        }
+        file->sync = sync;
+    }
+}
 
 /* 0x800D4308  close handle, sceClose */
 s32 FileBufClose(FileBuf* file)

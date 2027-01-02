@@ -20,7 +20,7 @@ FOCUS = [
     ("game/mb/mb_model", "MBOX_BGLoadModelStart"),
     ("game/world/world", "StartWorldLoad"),
     ("game/ui/auxscreen", "init_mapscreen"),
-    ("game/audio/dcs", "dcsReadCalls"),
+    ("game/audio/dcs", "readCalls"),
     ("game/enemy/critter", "CritterInitGeo"),
     ("game/enemy/enemy", "fn_80046680"),
 ]

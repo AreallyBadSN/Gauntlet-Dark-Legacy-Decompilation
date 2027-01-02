@@ -497,7 +497,9 @@ config.libs = [
             Object(Matching, "game/pb/pb_frame.c", cflags=cflags_demo),
             Object(Matching, "game/pb/pb_global.c", cflags=cflags_demo),
             Object(Matching, "game/ps2/mathfunc.c", cflags=cflags_demo),
-            Object(NonMatching, "game/audio/dcs.c", cflags=cflags_demo),
+            # Deferred inlining with reversed definition order, see the note in the file.
+            Object(Matching, "game/audio/dcs.c",
+                   cflags=cflags_demo + ["-inline auto,deferred"]),
             Object(Matching, "game/audio/buffile.c", cflags=cflags_demo),
             # Native code/data/EH exact; external driver-state ownership remains open.
             Object(Matching, "game/audio/dcsdrv.c", cflags=cflags_demo),

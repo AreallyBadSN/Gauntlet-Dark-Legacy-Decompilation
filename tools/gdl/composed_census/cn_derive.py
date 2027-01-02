@@ -183,7 +183,7 @@ def derive(unit, fn, start, end, order, forms):
 
 
 CANDIDATES = {
-    "dcs": ("game/audio/dcs", "dcsSampleAllocUpload", 0x10, 0x2c,
+    "dcs": ("game/audio/dcs", "sampleSpuToEE", 0x10, 0x2c,
             [4, 0, 1, 5, 6, 2, 3],
             [{"at": "0x1c", "proof": "dominating_def"},
              {"at": "0x20", "proof": "dominating_def"}]),

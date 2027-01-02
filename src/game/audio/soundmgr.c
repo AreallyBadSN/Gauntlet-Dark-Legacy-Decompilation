@@ -558,7 +558,7 @@ s32 sndTestAcquire(void)
 void sndTestAXCallback(void)
 {
     sndVoiceUpdateAll();
-    dcsServiceQueue();
+    bankPoll();
 }
 
 /* 0x8004318C  flush the deferred callback list */

@@ -50,7 +50,7 @@ OBJ = os.path.join(ROOT, "build", "GUNE5D", "obj")
 SRC = os.path.join(ROOT, "build", "GUNE5D", "src")
 
 # Shipped copy-form / composed rules: must remain visible from raw bodies.
-CANARIES = {"dcsSampleAllocUpload", "MemCardCreateGaunt", "do_camera",
+CANARIES = {"sampleSpuToEE", "MemCardCreateGaunt", "do_camera",
             "camera_init_for_gamemode", "memCardErrorPrompt"}
 
 

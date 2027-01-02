@@ -9,7 +9,7 @@ first N instructions with --heads. Built for shape-mapping campaigns
 Usage (from repo root):
   python tools/gdl/fnsurvey.py 0x800D1E04 0x800D5260
   python tools/gdl/fnsurvey.py 0x800D1E04 0x800D5260 --heads 8
-  python tools/gdl/fnsurvey.py 0x800D1E04 0x800D5260 --calls AudioQueUpdate
+  python tools/gdl/fnsurvey.py 0x800D1E04 0x800D5260 --calls BankUnload
   python tools/gdl/fnsurvey.py --callers fn_800D2568   # whole-DOL reverse index
 """
 
