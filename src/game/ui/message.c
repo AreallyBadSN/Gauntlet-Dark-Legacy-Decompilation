@@ -706,6 +706,7 @@ void msgDraw(void)
 
     if (((gGameMode & MODE_GROUP_ATTRACT) == 0 || lbl_80344298 == 0) && desc->type >= 0) {
         oldFlags = MBSetFontFlags(0x02000000);
+        lineHeight = 2; /* gap between two lines, the text height is added below */
         if (gCurrentMessage == 0x65 && gMessageValue >= 10) {
         tens = gMessageValue / 10;
         if (gMessageValue == 99) {
@@ -715,7 +716,7 @@ void msgDraw(void)
         }
         worldText = GetStringText(2, playerWorld, (u32*)scratch);
         classText = GetStringText(3, playerClass, 0);
-        lineHeight = StringTextHeight(0x18, 0, 2, 1.0f) + 2;
+        lineHeight += StringTextHeight(0x18, 0, 2, 1.0f);
 
         if (gLanguageId == 1) {
             worldWidth = StringTextWidth(2, playerWorld, 1.0f);
@@ -764,7 +765,7 @@ void msgDraw(void)
                    gCurrentMessage == 0x5D) {
             specialWorldText = GetStringText(2, playerWorld, 0);
             text = GetStringText(3, playerClass, 0);
-            lineHeight = StringTextHeight(desc->type, 0, 2, 1.0f) + 2;
+            lineHeight += StringTextHeight(desc->type, 0, 2, 1.0f);
             lineHeight >>= 1;
             if ((gPlayers[gCurWorld].flags & 0x400) != 0 &&
                 gCurrentMessage != 0x5D) {
