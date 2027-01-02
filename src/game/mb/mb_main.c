@@ -76,7 +76,7 @@ extern void MBWindowInit(void);
 extern void MBSetBGColor(int a, int b, int c);
 extern void MBInitLights(void);
 extern void MBResetFontData(void);
-extern void fn_800B5D90(void);
+extern void MBClearText(void);
 
 extern f64 sqrt(f64 x);
 extern f64 __frsqrte(f64 x);
@@ -171,7 +171,7 @@ void MBEndFrame(void) {
     lbl_80344E80 = sSeconds;
 
     if (*(s32*)(*(u8**)(wg + 0x10) + 0x10) == 1) {
-        fn_800B5D90();
+        MBClearText();
         return;
     }
 
@@ -229,7 +229,7 @@ void MBEndFrame(void) {
     pbResetTextures();
     InitFrontFaceYaw(lbl_80344EE8 + 0x84);
     pbTreeTraverse();
-    fn_800B5D90();
+    MBClearText();
     MBResetBlits();
     pbGetCPUTime();
     DEMODoneRender();

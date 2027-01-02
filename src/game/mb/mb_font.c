@@ -8,7 +8,7 @@
  * text rasteriser that submits glyph quads through the pb blit pipeline
  * (MBRenderText -> mbInitBlitEntry/mbBlitProject/mbBlitSetupVerts/mbBlitCalcClip/
  * DrawBlit), and the current-font attribute setters (font index/flags/z/colour/
- * alpha/scale, all held in the 0x80344E10.. sdata block).
+ * alpha/scale).
  *
  * Address range 0x800B5AA8..0x800B6CDC (24 functions). TU identity is pinned by
  * the assert strings "MBLockMessages > max" (@0x80115CE8), "TOO MANY DRAWTEXT
@@ -19,30 +19,42 @@
  *
  * Native GC 1.2.5 (-O4, -Cpp_exceptions on, -str reuse,readonly).
  *
- * Status: NonMatching. All 24 bodies are reconstructed; MBRenderText and
- * MBNewFont retain native instruction differences. The independent BSS arrays
- * below cover 0x8029E3C8..0x802A4B30. Unresolved Xbox names remain fn_.
+ * Status: Matching. All 24 functions, the data and the memory layout are exact.
+ * Not proven: the unused locals in MBRenderText and MBFontUpdateWindow only
+ * fill the stack frame; their original variables are not known.
  */
 #include "types.h"
 #include "game/mb_font.h"
 
-/* --- MB_FONT current-font + message state (0x80344E10.. sdata block).
- *     Referenced by lbl_ address to stay byte-identical against the DOL. --- */
-extern s32 lbl_80344E10;      /* font_count */
-extern s32 lbl_80344E14;      /* current_font_index */
-extern s32 lbl_80344E18;      /* live textbuf_count */
-extern s32 lbl_80344E20;      /* live message_count */
-extern f32 lbl_80344E4C;      /* font z */
-extern s32 lbl_80344E50;      /* font flags */
-extern u32 lbl_80344E54;      /* font colour (packed AARRGGBB, MB half-range) */
-extern f32 lbl_80344E58;      /* font scale y */
-extern f32 lbl_80344E5C;      /* font scale x */
-extern f32 lbl_80344E60;      /* font space scale y */
-extern f32 lbl_80344E64;      /* font space scale x */
-extern s32 lbl_80343EB0;      /* message_lock_level */
-extern s32 lbl_80344E1C;      /* saved textbuf_count (hide/restore) */
-extern s32 lbl_80344E24;      /* saved message_count (hide/restore) */
-extern s32 lbl_80344E28;      /* fonts-changed flag */
+/* The variables without a value are shared, in the reverse of their order in
+ * memory: that is how the compiler lays out uninitialised variables that are
+ * not static. The names of the counters are from the Xbox symbols, the others
+ * are made up. */
+static s32 message_lock_level = -1;
+static f32 font_glow_size = 2.0f;  /* in MBRenderText for messages with flag 0x4000 */
+
+f32 font_space_x;
+f32 font_space_y;
+f32 font_scale_x;
+f32 font_scale_y;
+u32 font_color;             /* packed AARRGGBB, MB half-range */
+s32 font_flags;
+f32 font_z;
+s32 lbl_80344E48;           /* button pictures, set in gamemain.c: BUTTON_X */
+s32 lbl_80344E44;           /* BUTTON_TRI */
+s32 lbl_80344E40;           /* BUTTON_SQ */
+s32 lbl_80344E3C;           /* BUTTON_O */
+s32 lbl_80344E38;           /* BUTTON_L */
+s32 lbl_80344E34;           /* BUTTON_R */
+s32 lbl_80344E30;           /* BUTTON_U */
+s32 lbl_80344E2C;           /* BUTTON_D */
+s32 fonts_changed;
+s32 save_message_count;
+s32 message_count;
+s32 save_textbuf_count;
+s32 textbuf_count;
+s32 current_font_index;
+s32 font_count;
 
 typedef struct MBFont MBFont;
 
@@ -50,11 +62,11 @@ typedef struct MBFont MBFont;
  * corroborate the bounds; the GC queue admits 499 of the 500 message slots.
  * The font-pointer table is also read by the save and credits screens. */
 static s32 mbfont_space[35];
-static s32 lbl_8029E454[8];        /* lock_font_count */
-static char lbl_8029E474[4096];    /* textbuf */
-static s32 lbl_8029F474[8];        /* lock_textbuf_count */
-static MBTextMsg lbl_8029F494[500]; /* messages */
-static s32 lbl_802A4A84[8];        /* lock_message_count */
+static s32 lock_font_count[8];
+static char textbuf[4096];
+static s32 lock_textbuf_count[8];
+static MBTextMsg messages[500];
+static s32 lock_message_count[8];
 MBFont* lbl_802A4AA4[35];          /* fonts */
 
 /* GC letter record: 36-byte stride/copy in MBNewFont. The same record is
@@ -124,7 +136,7 @@ int MBFontMsgSetAlpha(MBTextMsg* m, u32 alpha)
 /* 0x800B5AD8 - return the selected font's pixel height. */
 int MBFontHeight(int idx)
 {
-    if (idx < 0) idx = lbl_80344E14;
+    if (idx < 0) idx = current_font_index;
     return lbl_802A4AA4[idx]->height;
 }
 
@@ -138,10 +150,10 @@ int MBFontStringWidth(const char* s)
     MBFont* font;
     int ch;
 
-    if (lbl_80344E14 < 0) {
-        lbl_80344E14 = 0;
+    if (current_font_index < 0) {
+        current_font_index = 0;
     }
-    font = lbl_802A4AA4[lbl_80344E14];
+    font = lbl_802A4AA4[current_font_index];
 
     while (*str != 0) {
         ch = *str;
@@ -152,7 +164,7 @@ int MBFontStringWidth(const char* s)
             }
             {
                 str++;
-                x = (s32)(lbl_80344E5C * (f32)lbl_802A4AA4[lbl_80344E14]->height);
+                x = (s32)(font_scale_x * (f32)lbl_802A4AA4[current_font_index]->height);
             }
             goto add_width;
         default:
@@ -174,9 +186,9 @@ int MBFontStringWidth(const char* s)
         }
 
         mbBlitCalcX((u8*)&font->cells[ch], &x, 0);
-        x = (s32)((f32)x * lbl_80344E5C);
+        x = (s32)((f32)x * font_scale_x);
         if (x == 0 && ch == ' ') {
-            x = (s32)(lbl_80344E5C * (f32)mbfont_space[lbl_80344E14]);
+            x = (s32)(font_scale_x * (f32)mbfont_space[current_font_index]);
         }
 
     add_width:
@@ -191,13 +203,13 @@ int MBFontStringWidth(const char* s)
 /* 0x800B5CCC - MBUnlockMessages : pop back to a lock level (or clear if empty) */
 void MBUnlockMessages(int level)
 {
-    lbl_80343EB0 = level - 1;
-    if (lbl_80343EB0 < 0) {
-        lbl_80344E20 = 0;
-        lbl_80344E18 = 0;
+    message_lock_level = level - 1;
+    if (message_lock_level < 0) {
+        message_count = 0;
+        textbuf_count = 0;
     } else {
-        lbl_80344E18 = lbl_8029F474[lbl_80343EB0];
-        lbl_80344E20 = lbl_802A4A84[lbl_80343EB0];
+        textbuf_count = lock_textbuf_count[message_lock_level];
+        message_count = lock_message_count[message_lock_level];
     }
 }
 
@@ -207,46 +219,31 @@ void MBLockMessages(int level)
     if (level >= 8) {
         FatalError("MBLockMessages > max", 0x00800000);
     }
-    lbl_8029F474[level] = lbl_80344E18;
-    lbl_802A4A84[level] = lbl_80344E20;
-    lbl_80343EB0 = level;
+    lock_textbuf_count[level] = textbuf_count;
+    lock_message_count[level] = message_count;
+    message_lock_level = level;
 }
 
-/* 0x800B5D90 - stash the live message/textbuf counts, then restore the
- * lock-level snapshot (or clear when unlocked). */
-void fn_800B5D90(void)
+/* 0x800B5D90 - MBClearText : stash the live message/textbuf counts, then
+ * restore the lock-level snapshot (or clear when unlocked). */
+void MBClearText(void)
 {
-    int lock = lbl_80343EB0;
+    int lock = message_lock_level;
 
-    lbl_80344E1C = lbl_80344E18;
-    lbl_80344E24 = lbl_80344E20;
+    save_textbuf_count = textbuf_count;
+    save_message_count = message_count;
     if (lock < 0) {
-        lbl_80344E20 = 0;
-        lbl_80344E18 = 0;
+        message_count = 0;
+        textbuf_count = 0;
         return;
     }
-    lbl_80344E18 = lbl_8029F474[lock];
-    lbl_80344E20 = lbl_802A4A84[lock];
+    textbuf_count = lock_textbuf_count[lock];
+    message_count = lock_message_count[lock];
 }
 
 /* ==== rasteriser ==== */
 
-extern s32 lbl_80344E2C;
-extern s32 lbl_80344E30;
-extern s32 lbl_80344E34;
-extern s32 lbl_80344E38;
-extern s32 lbl_80344E3C;
-extern s32 lbl_80344E40;
-extern s32 lbl_80344E44;
-extern s32 lbl_80344E48;
 extern u8* gWinGlobals;
-extern f32 lbl_80343EB4;
-extern f64 lbl_80348B48;
-extern f64 lbl_80348B50;
-extern f32 lbl_80348B58;
-extern f64 lbl_80348B60;
-extern f32 lbl_80348B68;
-extern f64 lbl_80348B70;
 
 /* The rasteriser uses the same letter record as the stored glyph cells.
  * Stored cells carry w/h glyph metrics; the renderer copies tex through
@@ -288,21 +285,21 @@ void MBRenderText(void)
     MBTextMsg* msg;
     u32 ch;
 
-    if (lbl_80344E28) {
-        lbl_80344E28 = 0;
+    if (fonts_changed) {
+        fonts_changed = 0;
         return;
     }
     wp = *(f32**)(wg + 0x38);
-    sx = (s32)(0.5 + lbl_80343EB4 * wp[0]);
-    sy = (s32)(0.5 + lbl_80343EB4 * wp[1]);
+    sx = (s32)(0.5 + font_glow_size * wp[0]);
+    sy = (s32)(0.5 + font_glow_size * wp[1]);
     mbBlitGetPage();
     pRec = (u8*)&e.tex;
     sx2 = sx << 1;
     sy2 = sy << 1;
     white = 0x80808080;
     do {
-        for (i = 0; i < lbl_80344E20; i++) {
-            msg = &lbl_8029F494[i];
+        for (i = 0; i < message_count; i++) {
+            msg = &messages[i];
             if (msg->flags & 1) {
                 continue;
             }
@@ -317,9 +314,9 @@ void MBRenderText(void)
                 }
             }
             t = msg->font;
-            baseY = msg->y;
-            x = msg->x;
             font = lbl_802A4AA4[t];
+            x = msg->x;
+            baseY = msg->y;
             clipX = msg->xspace;
             clipY = msg->yspace;
             if (font == NULL) {
@@ -327,13 +324,7 @@ void MBRenderText(void)
             }
             ent->color = msg->color;
             ent->flags = msg->flags;
-            {
-                s32 u = 1;
-                if (1.0f == msg->xspace && 1.0 == msg->yspace) {
-                    u = 0;
-                }
-                doClip = u ? 1 : 0;
-            }
+            doClip = (msg->xspace != 1.0f || msg->yspace != 1.0) ? 1 : 0;
             spaceW = (s32)(msg->xscale * (f32)mbfont_space[t]);
             text = (const u8*)msg->text;
             while ((ch = *text) != 0) {
@@ -464,8 +455,8 @@ void MBRenderText(void)
 /* 0x800B6358 - MBSetFont : select current font, return previous index */
 int MBSetFont(int idx)
 {
-    int old = lbl_80344E14;
-    lbl_80344E14 = idx;
+    int old = current_font_index;
+    current_font_index = idx;
     return old;
 }
 
@@ -473,51 +464,51 @@ int MBSetFont(int idx)
  *              keep current alpha, return previous RGB */
 u32 MBSetFontColor(u32 rgb)
 {
-    u32 old = lbl_80344E54;
-    lbl_80344E54 = old & 0xFF000000;
-    lbl_80344E54 = lbl_80344E54 | (((rgb >> 1) & 0x007F7F7F) + 0x00010101);
+    u32 old = font_color;
+    font_color = old & 0xFF000000;
+    font_color = font_color | (((rgb >> 1) & 0x007F7F7F) + 0x00010101);
     return old & 0x00FFFFFF;
 }
 
 /* 0x800B63A0 - MBSetFontZ : set text depth, return previous */
 f32 MBSetFontZ(f32 z)
 {
-    f32 old = lbl_80344E4C;
-    lbl_80344E4C = z;
+    f32 old = font_z;
+    font_z = z;
     return old;
 }
 
 /* 0x800B63B0 - MBSetFontFlags : set draw flags, return previous */
 int MBSetFontFlags(int flags)
 {
-    int old = lbl_80344E50;
-    lbl_80344E50 = flags;
+    int old = font_flags;
+    font_flags = flags;
     return old;
 }
 
 /* 0x800B63C0 - MBSetFontAlpha : set alpha (MB 128-a/2 encoding), return prev */
 int MBSetFontAlpha(u32 alpha)
 {
-    u32 old = lbl_80344E54;
+    u32 old = font_color;
     alpha >>= 1;
-    lbl_80344E54 = old & 0x00FFFFFF;
+    font_color = old & 0x00FFFFFF;
     old = 128 - (old >> 24);
-    lbl_80344E54 = lbl_80344E54 | ((128 - alpha) << 24);
+    font_color = font_color | ((128 - alpha) << 24);
     return old << 1;
 }
 
 /* 0x800B63F4 - MBSetFontScale : set glyph x/y scale (positive only) */
 void MBSetFontScale(f32 sx, f32 sy)
 {
-    if (sx > 0.0f) lbl_80344E5C = sx;
-    if (sy > 0.0f) lbl_80344E58 = sy;
+    if (sx > 0.0f) font_scale_x = sx;
+    if (sy > 0.0f) font_scale_y = sy;
 }
 
 /* 0x800B6418 - MBSetFontScaleSpace : set inter-glyph spacing + glyph scale */
 void MBSetFontScaleSpace(f32 sx, f32 sy)
 {
-    if (sx > 0.0f) { lbl_80344E64 = sx; lbl_80344E5C = sx; }
-    if (sy > 0.0f) { lbl_80344E60 = sy; lbl_80344E58 = sy; }
+    if (sx > 0.0f) { font_space_x = sx; font_scale_x = sx; }
+    if (sy > 0.0f) { font_space_y = sy; font_scale_y = sy; }
 }
 
 /* ==== drawtext queue ==== */
@@ -530,11 +521,11 @@ MBTextMsg* MBDrawSysText(int x, int y, const char* s)
     int total;
     MBTextMsg* m;
 
-    if (lbl_80344E20 >= 499) {
+    if (message_count >= 499) {
         return 0;
     }
     len = strlen(s) + 1;
-    total = lbl_80344E18 + len;
+    total = textbuf_count + len;
     if (total >= 4095) {
         return 0;
     }
@@ -547,21 +538,21 @@ MBTextMsg* MBDrawSysText(int x, int y, const char* s)
     if (x < 0 || x >= 512) {
         return 0;
     }
-    m = &lbl_8029F494[lbl_80344E20++];
+    m = &messages[message_count++];
     m->x = x;
     m->y = y;
-    m->z = lbl_80344E4C;
+    m->z = font_z;
     m->font = 0;
     m->yspace = 1.0f;
     m->xspace = 1.0f;
     m->yscale = 1.0f;
     m->xscale = 1.0f;
-    m->text = lbl_8029E474 + lbl_80344E18;
-    m->color = lbl_80344E54;
-    m->flags = lbl_80344E50;
+    m->text = textbuf + textbuf_count;
+    m->color = font_color;
+    m->flags = font_flags;
     m->seq = -1;
     strcpy(m->text, s);
-    lbl_80344E18 += len;
+    textbuf_count += len;
     return m;
 }
 
@@ -574,14 +565,14 @@ MBTextMsg* MBDrawText(int x, int y, const char* s)
     int len;
     MBTextMsg* m;
 
-    if (lbl_80344E20 >= 499) {
-        ErrorPrintf("TOO MANY DRAWTEXT MESSAGES: %d", lbl_80344E20);
+    if (message_count >= 499) {
+        ErrorPrintf("TOO MANY DRAWTEXT MESSAGES: %d", message_count);
         return 0;
     }
     len = strlen(s) + 1;
-    if (lbl_80344E18 + len >= 4095) {
+    if (textbuf_count + len >= 4095) {
         ErrorPrintf("TOO MANY DRAWTEXT CHARACTERS: %d",
-                    lbl_80344E18 + len);
+                    textbuf_count + len);
         return 0;
     }
     if (x < 0) {
@@ -590,21 +581,21 @@ MBTextMsg* MBDrawText(int x, int y, const char* s)
     if (y < 0 || y >= 384) {
         return 0;
     }
-    m = &lbl_8029F494[lbl_80344E20++];
+    m = &messages[message_count++];
     m->x = x;
     m->y = y;
-    m->z = lbl_80344E4C;
-    m->font = lbl_80344E14;
-    m->xspace = lbl_80344E64;
-    m->yspace = lbl_80344E60;
-    m->xscale = lbl_80344E5C;
-    m->yscale = lbl_80344E58;
-    m->text = lbl_8029E474 + lbl_80344E18;
-    m->color = lbl_80344E54;
-    m->flags = lbl_80344E50;
+    m->z = font_z;
+    m->font = current_font_index;
+    m->xspace = font_space_x;
+    m->yspace = font_space_y;
+    m->xscale = font_scale_x;
+    m->yscale = font_scale_y;
+    m->text = textbuf + textbuf_count;
+    m->color = font_color;
+    m->flags = font_flags;
     m->seq = -1;
     strcpy(m->text, s);
-    lbl_80344E18 += len;
+    textbuf_count += len;
     return m;
 }
 
@@ -647,12 +638,11 @@ int MBNewFont(MBFontDef* def, int space, int nglyphs, int perRow)
     f32 sv = su;
     MBFont* fnt;
     void* blit;
-    MBBlitCell* c;
     int i;
     MBGlyphDef* g;
     int maxCode;
-    u8* dst;
     int size;
+    MBBlitCell* c;
     int cc;
 
     blit = MBCreateBlit(0, MBOX_FindTexture_Err(def->texname, &tex, 1),
@@ -665,8 +655,7 @@ int MBNewFont(MBFontDef* def, int space, int nglyphs, int perRow)
         sv = 1.0 / ((MBTexHdr*)tex)->Height;
     }
     maxCode = 0;
-    g = def->glyphs;
-    for (i = 0; i < nglyphs && (cc = g->code) != 0; i++, g++) {
+    for (i = 0, g = def->glyphs; i < nglyphs && (cc = g->code) != 0; i++, g++) {
         if (cc > maxCode) {
             maxCode = cc;
         }
@@ -674,7 +663,7 @@ int MBNewFont(MBFontDef* def, int space, int nglyphs, int perRow)
     fnt = (MBFont*)AllocMem(16);
     memset(fnt, 0, 16);
     maxCode++;
-    size = maxCode * 36;
+    size = maxCode * sizeof(MBBlitCell);
     fnt->cells = (MBBlitCell*)AllocMem(size);
     fnt->count = maxCode;
     memset(fnt->cells, 0, size);
@@ -682,29 +671,27 @@ int MBNewFont(MBFontDef* def, int space, int nglyphs, int perRow)
         fnt->flags |= 1;
     }
     fnt->height = def->flags & 0xFF;
-    g = def->glyphs;
-    for (i = 0; i < nglyphs && (cc = g->code) != 0; i++, g++) {
-        dst = (u8*)&fnt->cells[cc];
-        memcpy(dst, blit, 36);
-        mbInitBlitEntry(dst, -1, i / perRow);
-        mbBlitProject(dst, g->w, fnt->height);
-        c = (MBBlitCell*)dst;
+    for (i = 0, g = def->glyphs; i < nglyphs && (cc = g->code) != 0; i++, g++) {
+        c = &fnt->cells[cc];
+        memcpy(c, blit, sizeof(MBBlitCell));
+        mbInitBlitEntry(c, -1, i / perRow);
+        mbBlitProject(c, g->w, fnt->height);
         c->w = g->w;
         c->h = fnt->height;
-        mbBlitSetupVerts(dst, g->u * su, su * (f32)(g->u + g->w),
+        mbBlitSetupVerts(c, g->u * su, su * (f32)(g->u + g->w),
                           g->v * sv, sv * (f32)(g->v + fnt->height));
     }
     MBRemoveBlit(blit);
-    if (lbl_80344E14 < 0) {
-        lbl_80344E14 = lbl_80344E10;
+    if (current_font_index < 0) {
+        current_font_index = font_count;
     }
-    mbfont_space[lbl_80344E10] = space;
-    lbl_802A4AA4[lbl_80344E10] = fnt;
-    lbl_80344E10 = lbl_80344E10 + 1;
-    if (lbl_80344E10 >= 35) {
+    mbfont_space[font_count] = space;
+    lbl_802A4AA4[font_count] = fnt;
+    font_count = font_count + 1;
+    if (font_count >= 35) {
         FatalError("Too many fonts", 0x800000);
     }
-    return lbl_80344E10 - 1;
+    return font_count - 1;
 }
 
 /* ==== reset / init / query cluster ==== */
@@ -713,16 +700,16 @@ int MBNewFont(MBFontDef* def, int space, int nglyphs, int perRow)
  * resetters below; the standalone copy is deadstripped by mwld). */
 static inline void MBResetFontAttrs(void)
 {
-    lbl_80344E20 = 0;
-    lbl_80344E18 = 0;
-    lbl_80344E14 = -1;
-    lbl_80344E60 = 1.0f;
-    lbl_80344E64 = 1.0f;
-    lbl_80344E58 = 1.0f;
-    lbl_80344E5C = 1.0f;
-    lbl_80344E50 = 0;
-    lbl_80344E4C = 0.25f;
-    lbl_80344E54 = 0x80808080;
+    message_count = 0;
+    textbuf_count = 0;
+    current_font_index = -1;
+    font_space_y = 1.0f;
+    font_space_x = 1.0f;
+    font_scale_y = 1.0f;
+    font_scale_x = 1.0f;
+    font_flags = 0;
+    font_z = 0.25f;
+    font_color = 0x80808080;
 }
 
 /* 0x800B69DC - rescale every live glyph cell after a render-window change
@@ -732,7 +719,7 @@ void MBFontUpdateWindow(f32 scaleX, f32 scaleY)
     u8 unused[8];
     s32 fontIndex;
 
-    for (fontIndex = 0; fontIndex < lbl_80344E10; fontIndex++) {
+    for (fontIndex = 0; fontIndex < font_count; fontIndex++) {
         s32 cellIndex;
         MBFont* font = lbl_802A4AA4[fontIndex];
 
@@ -758,11 +745,11 @@ void MBInitFonts(void)
 {
     int i;
 
-    lbl_80344E10 = 0;
+    font_count = 0;
     for (i = 0; i < 8; i++) {
-        lbl_8029E454[i] = 0;
+        lock_font_count[i] = 0;
     }
-    lbl_80344E28 = 1;
+    fonts_changed = 1;
     MBResetFontAttrs();
 }
 
@@ -772,9 +759,9 @@ void MBHideMarkedMessages(void)
 {
     int i;
 
-    for (i = 0; i < lbl_80344E20; i++) {
-        if (lbl_8029F494[i].flags & 0x02000000) {
-            lbl_8029F494[i].flags |= 1;
+    for (i = 0; i < message_count; i++) {
+        if (messages[i].flags & 0x02000000) {
+            messages[i].flags |= 1;
         }
     }
 }
@@ -788,24 +775,24 @@ void MBResetFonts(void)
 /* 0x800B6C04 - MBLockFonts : save current font_count at a font-lock level */
 void MBLockFonts(int level)
 {
-    lbl_8029E454[level] = lbl_80344E10;
+    lock_font_count[level] = font_count;
 }
 
 /* 0x800B6C20 - unlock fonts to `level`: restore the saved font count (mark
  * changed if it differs), reset attributes and drop the message lock. */
 void MBResetUnlockedFonts(int level)
 {
-    if (lbl_80344E10 != lbl_8029E454[level]) {
-        lbl_80344E10 = lbl_8029E454[level];
-        lbl_80344E28 = 1;
+    if (font_count != lock_font_count[level]) {
+        font_count = lock_font_count[level];
+        fonts_changed = 1;
     }
     MBResetFontAttrs();
-    lbl_80343EB0 = -1;
+    message_lock_level = -1;
 }
 
 /* 0x800B6C94 - full attribute reset + message unlock. */
 void MBResetFontData(void)
 {
     MBResetFontAttrs();
-    lbl_80343EB0 = -1;
+    message_lock_level = -1;
 }

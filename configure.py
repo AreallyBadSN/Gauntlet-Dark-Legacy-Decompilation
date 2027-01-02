@@ -465,7 +465,7 @@ config.libs = [
             Object(Matching, "game/mb/mb_poly.c", cflags=cflags_demo),
             Object(NonMatching, "game/mb/mb_particle.c", cflags=cflags_demo),
             Object(Matching, "game/mb/mb_camera.c", cflags=cflags_demo),
-            Object(NonMatching, "game/mb/mb_font.c", cflags=cflags_demo),
+            Object(Matching, "game/mb/mb_font.c", cflags=cflags_demo),
             Object(Matching, "game/mb/mb_lights.c", cflags=cflags_demo),
             Object(Matching, "game/mb/mb_main.c", cflags=cflags_demo),
             # Deferred inlining with reversed definition order, see the note in the file.
