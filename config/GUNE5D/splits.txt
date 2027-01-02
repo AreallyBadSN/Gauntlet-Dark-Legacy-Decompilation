@@ -243,14 +243,14 @@ game/sys/main.c:
 	.text       start:0x80067AE0 end:0x800685EC
 
 game/sys/memcard.c:
-	extab       start:0x80006650 end:0x80006720
-	extabindex  start:0x8000A1C8 end:0x8000A300
-	.text       start:0x800685EC end:0x8006B540
+	extab       start:0x80006650 end:0x80006718
+	extabindex  start:0x8000A1C8 end:0x8000A2F4
+	.text       start:0x800685EC end:0x8006B210
 
 game/ui/screensaver.c:
-	extab       start:0x80006720 end:0x800067A8
-	extabindex  start:0x8000A300 end:0x8000A3CC
-	.text       start:0x8006B540 end:0x8006DC2C
+	extab       start:0x80006718 end:0x800067A8
+	extabindex  start:0x8000A2F4 end:0x8000A3CC
+	.text       start:0x8006B210 end:0x8006DC2C
 
 game/world/newcam.c:
 	extab       start:0x800067A8 end:0x80006840

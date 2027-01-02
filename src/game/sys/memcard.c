@@ -95,25 +95,6 @@ void bulletproof_printf(const char* fmt, ...);
 void pbPulseTime(void);
 void serve_busy(int flags);       /* service pump (movie/audio) while busy */
 
-/* ---- UI / message-box (game) used by drawMemCardMessage -------------- */
-void msgUpdate(void);
-void* MBNewBlit(void* tex, int a, int b);
-void* MBNewTempQuad(void);
-void MBEndFrame(void);
-void MBRemoveBlit(void* blit);
-int FixMLineText(const char* text, char* work, void* lineOut);
-int DrawNormalText(const char* text, int color, f32 scale);
-int FontHeight(int color, f32 scale);
-int TextMLines(const char* text);
-void mbBlitProject(void* blit, int w, int h);
-void mbBlitCalcWidth(void* blit, int x, int y, f32 z);
-void DrawTextSub(int x, int y, int color, f32 s1, int style, f32 s2, const char* text);
-void vibrators_off(void);
-void MBHideMarkedMessages(void);
-void MBLockMessages(int a);
-void MBUnlockMessages(int a);
-void MBBlitSetColor(void* blit, int a);
-
 /* ---- data: in-memory directory + options ----------------------------- */
 /* ---- save-cache geometry (see the lane note for the proving uses) ---- */
 #define CARD_SYSTEM_BLOCK_SIZE 8192 /* dolphin/card.h CARD_SYSTEM_BLOCK_SIZE */
@@ -225,21 +206,6 @@ extern u32 lbl_80343C78;           /* directory refresh flags               */
 extern u32 sSeconds;               /* frame-driven second counter           */
 extern float lbl_803472F0;         /* probe time-out threshold (seconds)    */
 extern double lbl_803472F8;        /* int->double magic bias (0x43300000..) */
-extern void* gWinGlobals;
-extern char gTextWorkBuf[0x800];
-extern char gTextFormatBuf[0x404];
-extern s32 gGameBusy;
-extern s32 gModalRenderDepth;
-extern u8 gDiskErrorShown;
-extern u8 lbl_80344A5D;
-extern s32 lbl_80344A54;
-extern float lbl_80344A58;
-extern u8 lbl_802A5D1C[];
-extern s32 lbl_80343CCC;
-extern char lbl_80347368[8];
-extern float lbl_80347370;
-extern float lbl_80347374;
-extern float lbl_80347378;
 
 /* ---- forward (same TU, later addresses) ------------------------------ */
 void pageSaveCacheIn(void);
@@ -257,7 +223,7 @@ u8* buildSaveImage(const char* name, void* hdr, int bannerTex, int iconTex,
 void cardRemovedCallback(int arg);
 u8 vmu_exists(s32 chan, const char* name, s32* fileNoOut);
 s32 saveMount(s32 port, s32 slot, s32 doFormat);
-void drawMemCardMessage(const char* msg, char** options, s32 count1, s32 count2);
+void drawMemCardMessage(const char* msg, char** options, s32 noptions, s32 selected); /* ui/screensaver.c */
 
 /*
  * add_vmu_file - write one 16-byte directory entry {size, time, name[8]}
@@ -2021,136 +1987,4 @@ void pageSaveCacheOut(void)
 {
     dcsAramWrite((void*)(GetHiMemCacheTop() - SAVE_CACHE_SIZE), ARAM_SAVE_CACHE_A, SAVE_CACHE_SIZE);
     dcsAramRead(ARAM_SAVE_CACHE_B, (void*)(GetHiMemCacheTop() - SAVE_CACHE_SIZE), SAVE_CACHE_SIZE);
-}
-
-/*
- * Minimal view of *gWinGlobals's `banks` field.  gWinGlobals is one large,
- * per-TU-polymorphic global (same 0x80344FC0 symbol as game/pb/pb_winglobals.c's
- * PbWGGlobals): that TU's verified layout places a PbWGBankRef* at +0x30
- * (48), matching this function's `win+48` displacement exactly.  Only the
- * one field this function reads (the ref's own `bank` pointer, at +4 in
- * PbWGBankRef) is modeled; the further `bank+12` read below has no
- * corroborating field name in either TU (pb_winglobals.c also leaves that
- * region as opaque padding) and is left raw.
- */
-typedef struct WinGlobalsBankRef {
-    s32 count;      /* +0 */
-    void* bank;      /* +4, mirrors pb_winglobals.c's PbWGBankRef.bank */
-} WinGlobalsBankRef;
-
-typedef struct WinGlobalsView {
-    u8 pad[0x30];                    /* +0: unmodeled here */
-    WinGlobalsBankRef* banks;        /* +0x30, mirrors PbWGGlobals.banks */
-} WinGlobalsView;
-
-/*
- * drawMemCardMessage - render one frame of a modal memory-card dialog: a
- * multi-line message plus an optional column of `count1` selectable options
- * (item `count2` highlighted).  Uses the game's window / message-blit / text
- * subsystems.  (Reconstruction of the 0x330 UI renderer.)
- */
-void drawMemCardMessage(const char* msg, char** options, s32 count1, s32 count2)
-{
-    s32 i;
-    void* blit = 0;
-    s32 widest;
-    void* quad;
-    void* win;
-    s32 savedBusy;
-    void* extra = 0;
-    s32 boxW;
-    s32 y;
-    s32 lineH;
-    s32 boxH;
-    s32 w;
-    s32 nLines;
-    s32 x;
-    char* lines[16];
-    u8 pad[48]; /* dead stack below lines, matches original frame */
-
-    win = gWinGlobals;
-    gDiskErrorShown = 1;
-    savedBusy = gGameBusy;
-    lbl_80344A5D = 1;
-    sysResetService();
-    vibrators_off();
-    gGameBusy = 1;
-    gModalRenderDepth++;
-    msgUpdate();
-    MBHideMarkedMessages();
-    MBLockMessages(gModalRenderDepth - 1);
-
-    if (gWinGlobals != 0 && *(void**) ((u8*) win + offsetof(WinGlobalsView, banks)) != 0) {
-        extra = (u8*) *(void**) ((u8*) win + offsetof(WinGlobalsView, banks)) +
-                offsetof(WinGlobalsBankRef, bank);
-    }
-    if (extra != 0 && *(s32*) ((u8*) extra + 12) == 0 &&
-        strcmp((char*) lbl_802A5D1C, lbl_80347368) == 0) {
-        blit = MBNewBlit((void*) lbl_80343CCC, 0, 0);
-    } else {
-        quad = MBNewTempQuad();
-    }
-
-    if (lbl_802A4AA4[6] != NULL) {
-        lbl_80344A54 = 6;
-        lbl_80344A58 = lbl_80347370;
-    } else {
-        lbl_80344A54 = 0;
-        lbl_80344A58 = lbl_80347374;
-    }
-
-    nLines = FixMLineText(msg, gTextWorkBuf, lines);
-    widest = 0;
-    for (i = 0; i < nLines; i++) {
-        w = DrawNormalText(lines[i], lbl_80344A54, lbl_80344A58);
-        if (w > widest) {
-            widest = w;
-        }
-    }
-    boxW = widest + 96;
-    lineH = FontHeight(lbl_80344A54, lbl_80344A58) + 3;
-    boxH = (lineH + 6) * (count1 + TextMLines(msg)) + 60;
-    if (boxW < 256) {
-        boxW = 256;
-    } else if (boxW > 512) {
-        boxW = 512;
-    }
-    x = 256 - (boxW / 2);
-    y = 160 - (boxH / 2);
-
-    if (blit != 0) {
-        mbBlitProject(blit, boxW, boxH);
-        mbBlitCalcWidth(blit, x, y, lbl_80347378);
-    } else {
-        mbBlitProject(quad, boxW, boxH);
-        mbBlitCalcWidth(quad, x, y, lbl_80347378);
-        MBBlitSetColor(quad, -1);
-    }
-
-    y += 32;
-    strcpy(gTextFormatBuf, msg);
-    for (i = 0; i < nLines; i++) {
-        DrawTextSub(-256, y, lbl_80344A54, lbl_80344A58, 0x160C03,
-                    lbl_80347378, lines[i]);
-        y += lineH;
-    }
-    y += 3;
-    for (i = 0; i < count1; i++) {
-        if (i == count2) {
-            DrawTextSub(-256, y, lbl_80344A54, lbl_80344A58, 0xFFFFFF,
-                        lbl_80347378, options[i]);
-        } else {
-            DrawTextSub(-256, y, lbl_80344A54, lbl_80344A58, 0x160C03,
-                        lbl_80347378, options[i]);
-        }
-        y += lineH;
-    }
-
-    MBEndFrame();
-    if (blit != 0) {
-        MBRemoveBlit(blit);
-    }
-    MBUnlockMessages(gModalRenderDepth - 1);
-    gGameBusy = savedBusy;
-    gModalRenderDepth--;
 }
